@@ -794,6 +794,200 @@ fun TestRetainedFrameDrawListAndSurfaceAliasSafety(t: ^testing.Test) {
 	t.Assert(retained.GetPixel(0, 0) == Color.Red())
 }
 
+struct CacheSceneOut {
+	label: Rect
+	separator: Rect
+}
+
+fun DrawCacheScene(ui: UiContext, label: String) -> CacheSceneOut {
+	ui.FillBackground()
+	ui.BeginPadding(EdgeInsets.All(8.0))
+	ui.BeginVStackDefault()
+	ui.BeginHStack(0.0, .Start)
+	let labelRect = ui.Label(label)
+	_ = ui.EndLayout()
+	let rowSpecs: List[SizeSpec] = [.Fixed(70.0), .Flex(1.0), .Flex(1.0)]
+	ui.BeginFlexHStack(rowSpecs, 6.0, .Center, 36.0)
+	_ = ui.Button("Run")
+	_ = ui.SliderEx("Volume", 0.5, 0.0, 1.0)
+	_ = ui.EndLayout()
+	ui.BeginGrid(2, 4.0, 4.0, 24.0)
+	_ = ui.Label("A")
+	_ = ui.Label("B")
+	_ = ui.EndLayout()
+	let sep = ui.Separator()
+	_ = ui.EndLayout()
+	_ = ui.EndLayout()
+	CacheSceneOut{ label: labelRect; separator: sep }
+}
+
+@Test
+fun TestLayoutCacheHitAndInvalidation(t: ^testing.Test) {
+	let theme = Theme.Dark()
+	let ui = UiContext.WithTheme(260.0, 180.0, theme)
+
+	// Frame 1 populates the cache.
+	ui.BeginFrame(GuiInput.New())
+	let s1 = DrawCacheScene(ui, "Hello")
+	let d1 = ui.EndFrame()
+	t.Assert(ui.LayoutCacheHits() == 0 && ui.LayoutCacheMisses() > 0, "first frame records layout misses")
+
+	// Frame 2 replays unchanged layout.
+	ui.BeginFrame(GuiInput.New())
+	let s2 = DrawCacheScene(ui, "Hello")
+	let d2 = ui.EndFrame()
+	t.Assert(ui.LayoutCacheHits() > 0, "unchanged frame hits layout cache")
+	t.Equal(ui.LayoutCacheMisses(), 0)
+	t.Equal(ui.LayoutCacheInvalidations(), 0)
+	t.Assert(ApproxEq(s1.label.x, s2.label.x, 0.001) && ApproxEq(s1.label.y, s2.label.y, 0.001), "cached label rect matches")
+	t.Assert(ApproxEq(s1.separator.x, s2.separator.x, 0.001) && ApproxEq(s1.separator.width, s2.separator.width, 0.001), "cached separator rect matches")
+	t.Equal(d1.Len(), d2.Len())
+
+	// Text measurement change invalidates affected allocations.
+	ui.BeginFrame(GuiInput.New())
+	let s3 = DrawCacheScene(ui, "Hello longer label text")
+	let _d3 = ui.EndFrame()
+	t.Assert(s3.label.width > s2.label.width + 10.0, "longer text reflows label")
+	t.Assert(ui.LayoutCacheInvalidations() >= 1, "text change invalidates layout cache")
+	t.Assert(ui.LayoutCacheMisses() > 0, "text change recomputes layout")
+
+	// Same longer text reuses the newly recorded layout.
+	ui.BeginFrame(GuiInput.New())
+	let s4 = DrawCacheScene(ui, "Hello longer label text")
+	let _d4 = ui.EndFrame()
+	t.Assert(ui.LayoutCacheHits() > 0 && ui.LayoutCacheMisses() == 0, "new text layout is cached")
+	t.Assert(ApproxEq(s3.label.width, s4.label.width, 0.001), "cached reflowed label matches")
+
+	// Theme layout metric change marks the cache dirty and forces recomputation.
+	ui.SetTheme(theme.WithSpacing(14.0).WithFontScale(2))
+	t.Assert(ui.IsLayoutCacheDirty(), "layout-affecting theme change marks cache dirty")
+	ui.BeginFrame(GuiInput.New())
+	let s5 = DrawCacheScene(ui, "Hello longer label text")
+	let _d5 = ui.EndFrame()
+	t.Assert(ui.LayoutCacheInvalidations() >= 1, "theme change invalidates cache")
+	t.Assert(ui.LayoutCacheMisses() > 0, "theme change recomputes layout")
+	t.Assert(s5.label.height > s4.label.height, "larger font scale changes label height")
+
+	// Explicit viewport resize also invalidates and reflows stretched layout.
+	ui.SetViewport(340.0, 200.0)
+	t.Assert(ui.IsLayoutCacheDirty(), "viewport change marks cache dirty")
+	ui.BeginFrame(GuiInput.New())
+	let s6 = DrawCacheScene(ui, "Hello longer label text")
+	let _d6 = ui.EndFrame()
+	t.Assert(ui.LayoutCacheInvalidations() >= 1, "viewport change invalidates cache")
+	t.Assert(ui.LayoutCacheMisses() > 0, "viewport change recomputes layout")
+	t.Assert(s6.separator.width > s5.separator.width + 50.0, "wider viewport reflows separator")
+
+	// Subsequent unchanged frame with new theme/viewport hits cache again.
+	ui.BeginFrame(GuiInput.New())
+	let s7 = DrawCacheScene(ui, "Hello longer label text")
+	let _d7 = ui.EndFrame()
+	t.Assert(ui.LayoutCacheHits() > 0 && ui.LayoutCacheMisses() == 0, "resized layout is cached")
+	t.Assert(ApproxEq(s6.separator.width, s7.separator.width, 0.001), "cached resized separator matches")
+}
+
+@Test
+fun TestLayoutCacheReplayStandaloneAndStructureChange(t: ^testing.Test) {
+	// Standalone LayoutStack replay, explicit invalidation, and root-size invalidation.
+	var ls = LayoutStack.New(Rect.New(0.0, 0.0, 200.0, 150.0))
+	ls.Reset(Rect.New(0.0, 0.0, 200.0, 150.0))
+	ls.BeginVStack(4.0, .Stretch)
+	let a = ls.AllocateRect(80.0, 20.0)
+	_ = ls.End()
+	t.Assert(ls.CacheMisses() == 3 && ls.CacheHits() == 0, "initial standalone layout misses")
+
+	ls.Reset(Rect.New(0.0, 0.0, 200.0, 150.0))
+	ls.BeginVStack(4.0, .Stretch)
+	let b = ls.AllocateRect(80.0, 20.0)
+	_ = ls.End()
+	t.Equal(ls.CacheHits(), 3)
+	t.Equal(ls.CacheMisses(), 0)
+	t.Equal(ls.CacheInvalidations(), 0)
+	t.Assert(ApproxEq(a.x, b.x, 0.001) && ApproxEq(a.y, b.y, 0.001) && ApproxEq(a.width, b.width, 0.001), "standalone replay matches")
+
+	ls.InvalidateCache()
+	t.Assert(ls.IsCacheDirty(), "explicit invalidation sets dirty state")
+	ls.Reset(Rect.New(0.0, 0.0, 200.0, 150.0))
+	ls.BeginVStack(4.0, .Stretch)
+	_ = ls.AllocateRect(80.0, 20.0)
+	_ = ls.End()
+	t.Assert(ls.CacheInvalidations() == 1 && ls.CacheMisses() == 3, "explicit invalidation recomputes")
+
+	ls.Reset(Rect.New(0.0, 0.0, 260.0, 150.0))
+	ls.BeginVStack(4.0, .Stretch)
+	let wide = ls.AllocateRect(80.0, 20.0)
+	_ = ls.End()
+	t.Assert(ls.CacheInvalidations() == 1 && ls.CacheMisses() == 3, "root size change invalidates cache")
+	t.Assert(ApproxEq(wide.width, 260.0, 0.001), "root size change recomputes bounds")
+
+	// Structural change inside a frame invalidates once and recomputes tail positions.
+	let ui = UiContext.New(220.0, 180.0)
+	ui.BeginFrame(GuiInput.New())
+	ui.BeginVStack(4.0, .Start)
+	_ = ui.Label("A")
+	_ = ui.EndLayout()
+	let tail1 = ui.Label("Tail")
+	let _f1 = ui.EndFrame()
+
+	ui.BeginFrame(GuiInput.New())
+	ui.BeginVStack(4.0, .Start)
+	_ = ui.Label("A")
+	_ = ui.EndLayout()
+	let tail2 = ui.Label("Tail")
+	let _f2 = ui.EndFrame()
+	t.Equal(ui.LayoutCacheMisses(), 0)
+	t.Assert(ApproxEq(tail1.y, tail2.y, 0.001), "unchanged structure replay matches")
+
+	ui.BeginFrame(GuiInput.New())
+	ui.BeginVStack(4.0, .Start)
+	_ = ui.Label("A")
+	_ = ui.Label("Inserted")
+	_ = ui.EndLayout()
+	let tail3 = ui.Label("Tail")
+	let _f3 = ui.EndFrame()
+	t.Assert(ui.LayoutCacheInvalidations() >= 1, "inserted widget invalidates cached tail")
+	t.Assert(ui.LayoutCacheMisses() > 0, "inserted widget recomputes layout")
+	t.Assert(tail3.y > tail2.y, "tail moves down after inserting widget")
+}
+
+@Test
+fun TestDrawListCommandsSnapshotIsolation(t: ^testing.Test) {
+	var dl = DrawList.New()
+	dl.FillRect(Rect.New(0.0, 0.0, 12.0, 12.0), Color.Red())
+	dl.Text(Vec2.New(2.0, 3.0), "Hi", Color.White(), 1)
+	t.Equal(dl.Len(), 2)
+
+	// Caller mutation of the returned command list must not touch the draw list.
+	let leaked = dl.Commands()
+	t.Equal(leaked.Len(), 2)
+	_ = leaked.Pop()
+	leaked.Clear()
+	t.Equal(leaked.Len(), 0)
+	t.Equal(dl.Len(), 2)
+
+	// Snapshot also stays isolated from later appends to the draw list.
+	let snapshot = dl.Commands()
+	dl.Line(Vec2.New(0.0, 0.0), Vec2.New(10.0, 10.0), Color.Blue(), 1.0)
+	t.Equal(snapshot.Len(), 2)
+	t.Equal(dl.Len(), 3)
+
+	// The internal command buffer still rasterizes correctly after caller mutation.
+	var surface = SoftwareSurface.NewFilled(16, 16, Color.Black())
+	surface.Render(dl)
+	t.Assert(surface.GetPixel(8, 1) == Color.Red(), "draw list remains renderable after Commands mutation")
+
+	// UiContext.DrawList/EndFrame snapshots expose independent command copies.
+	let ui = UiContext.New(80.0, 60.0)
+	ui.BeginFrame(GuiInput.New())
+	ui.FillBackground()
+	let frame = ui.EndFrame()
+	let frameLen = frame.Len()
+	let ctxCmds = ui.DrawList().Commands()
+	ctxCmds.Clear()
+	t.Equal(frame.Len(), frameLen)
+	t.Assert(ui.DrawList().Len() >= 1, "clearing commands copy does not corrupt context draw list")
+}
+
 fun BuildBenchmarkUiScene(ui: UiContext) -> DrawList {
 	ui.BeginFrame(GuiInput.New().WithMousePos(40.0, 80.0))
 	ui.FillBackground()
