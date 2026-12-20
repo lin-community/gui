@@ -1,0 +1,934 @@
+//! Immediate-mode widget suite on `UiContext`: `Label`, `Heading`, `Separator`, `Button`,
+//! `Checkbox`, `RadioButton`, `Slider`, `ProgressBar`, `TextInput`, `Tabs`, `Panel`, `Card`,
+//! and `ScrollArea`.
+
+/// Extended return value for `CheckboxEx`.
+pub struct CheckboxResult {
+	pub value: Bool
+	pub changed: Bool
+	pub rect: Rect
+}
+
+/// Extended return value for `SliderEx`.
+pub struct SliderResult {
+	pub value: F64
+	pub changed: Bool
+	pub rect: Rect
+}
+
+/// Extended return value for `TextInputEx`.
+pub struct TextInputResult {
+	pub value: String
+	pub changed: Bool
+	pub submitted: Bool
+	pub cursor: I64
+	pub rect: Rect
+}
+
+/// Summary returned by `EndScrollArea` / `ScrollArea`.
+pub struct ScrollAreaState {
+	pub offset: Vec2
+	pub contentHeight: F64
+	pub viewportHeight: F64
+	pub maxScrollY: F64
+}
+
+// --- Internal Text & Formatting Helpers ---
+
+fun FormatDecimal1(v: F64) -> String {
+	let neg = v < 0.0
+	let av = AbsF64(v)
+	let tenths = RoundToI64(av * 10.0)
+	let whole = tenths / 10
+	let frac = tenths % 10
+	let prefix = if neg && tenths > 0 { "-" } else { "" }
+	prefix + I64ToString(whole) + "." + I64ToString(frac)
+}
+
+fun FilterPrintableAscii(s: String) -> String {
+	let sb = StringBuilder.New()
+	var i = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b >= 0x20u8 && b <= 0x7eu8 {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+fun InsertStringAt(s: String, cursor: I64, ins: String) -> String {
+	if ins.Len() == 0 { return s }
+	let pos = ClampI64(cursor, 0, s.Len())
+	let sb = StringBuilder.New()
+	var i = 0
+	for i < pos {
+		sb.AppendByte(s.ByteAt(i))
+		i += 1
+	}
+	sb.Append(ins)
+	for i < s.Len() {
+		sb.AppendByte(s.ByteAt(i))
+		i += 1
+	}
+	sb.Build()
+}
+
+fun DeleteByteAt(s: String, idx: I64) -> String {
+	if idx < 0 || idx >= s.Len() { return s }
+	let sb = StringBuilder.New()
+	var i = 0
+	for i < s.Len() {
+		if i != idx {
+			sb.AppendByte(s.ByteAt(i))
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+// --- Immediate-Mode Widget Suite ---
+
+def UiContext {
+	/// Renders a single- or multi-line text label in the theme's primary text color.
+	pub fun Label(self, text: String) -> Rect {
+		self.LabelColored(text, self.state.theme.text)
+	}
+
+	/// Renders a text label using the theme's muted/secondary text color.
+
+	pub fun MutedLabel(self, text: String) -> Rect {
+		self.LabelColored(text, self.state.theme.textMuted)
+	}
+
+	/// Renders a text label with an explicit `color`.
+
+	pub fun LabelColored(self, text: String, color: Color) -> Rect {
+		let st = self.state
+		let scale = MaxI64(1, st.theme.fontScale)
+		let size = MeasureText(text, scale)
+		let rect = st.layout.AllocateRect(size.x, MaxF64(size.y, st.theme.LineHeight()))
+		let textY = rect.y + MaxF64(0.0, (rect.height - size.y) * 0.5)
+		st.drawList.Text(Vec2.New(rect.x, textY), text, color, scale)
+		rect
+	}
+
+	/// Renders a prominent heading label (`fontScale + 1`).
+
+	pub fun Heading(self, text: String) -> Rect {
+		let st = self.state
+		let scale = MaxI64(1, st.theme.fontScale) + 1
+		let size = MeasureText(text, scale)
+		let rect = st.layout.AllocateRect(size.x, size.y + 4.0)
+		st.drawList.Text(Vec2.New(rect.x, rect.y + 2.0), text, st.theme.text, scale)
+		rect
+	}
+
+	/// Renders a horizontal (in `VStack`) or vertical (in `HStack`) divider line.
+
+	pub fun Separator(self) -> Rect {
+		let st = self.state
+		match st.layout.CurrentDir() {
+			.Vertical => {
+				let w = st.layout.AvailableWidth()
+				let rect = st.layout.AllocateRect(w, 5.0)
+				let midY = rect.CenterY()
+				st.drawList.Line(Vec2.New(rect.x, midY), Vec2.New(rect.Right(), midY), st.theme.border, 1.0)
+				rect
+			}
+			.Horizontal => {
+				let h = st.layout.AvailableHeight()
+				let rect = st.layout.AllocateRect(5.0, h)
+				let midX = rect.CenterX()
+				st.drawList.Line(Vec2.New(midX, rect.y), Vec2.New(midX, rect.Bottom()), st.theme.border, 1.0)
+				rect
+			}
+		}
+	}
+
+	fun RenderButtonCore(self, label: String, width: F64, height: F64, primary: Bool) -> Bool {
+		let st = self.state
+		let theme = st.theme
+		let scale = MaxI64(1, theme.fontScale)
+		let textSize = MeasureText(label, scale)
+		let autoW = if width > 0.0 { width } else { MaxF64(textSize.x + theme.padding * 2.0, 64.0) }
+		let autoH = if height > 0.0 { height } else { MaxF64(theme.itemHeight, textSize.y + 10.0) }
+		let rect = st.layout.AllocateRect(autoW, autoH)
+
+		let id = self.MakeId("btn:" + label)
+		self.RegisterFocusable(id)
+
+		let hovered = self.IsClippedHit(rect)
+		if hovered {
+			st.hoveredId = id
+		}
+		if hovered && st.input.mousePressed {
+			st.activeId = id
+			st.focusedId = id
+			st.anyWidgetPressed = true
+		}
+
+		let focused = st.focusedId == id
+		let active = st.activeId == id
+		var clicked = false
+		if active && st.input.mouseReleased && hovered {
+			clicked = true
+		}
+		if focused && (st.input.HasKey(.Enter) || st.input.HasKey(.Space)) {
+			clicked = true
+		}
+
+		let bgColor = if primary {
+
+			if active {
+				theme.accentActive
+			} else if hovered {
+				theme.accentHover
+			} else {
+				theme.accent
+			}
+		} else {
+			if active {
+				theme.controlActive
+			} else if hovered {
+				theme.controlHover
+			} else {
+				theme.controlBg
+			}
+		}
+
+		let borderColor = if focused { theme.borderFocused } else { theme.border }
+		let txtColor = if primary { theme.accentText } else { theme.text }
+
+		st.drawList.FillRoundedRect(rect, theme.cornerRadius, bgColor)
+		st.drawList.StrokeRect(rect, borderColor, theme.borderWidth)
+
+		let tx = rect.x + MaxF64(4.0, (rect.width - textSize.x) * 0.5)
+		let ty = rect.y + MaxF64(2.0, (rect.height - textSize.y) * 0.5)
+		st.drawList.PushClip(rect)
+		st.drawList.Text(Vec2.New(tx, ty), label, txtColor, scale)
+		st.drawList.PopClip()
+
+		clicked
+	}
+
+	/// Standard interactive button returning `true` on the frame it is clicked or keyboard-activated.
+
+	pub fun Button(self, label: String) -> Bool {
+		self.RenderButtonCore(label, 0.0, 0.0, false)
+	}
+
+	/// Accent-styled primary action button returning `true` when clicked.
+
+	pub fun PrimaryButton(self, label: String) -> Bool {
+		self.RenderButtonCore(label, 0.0, 0.0, true)
+	}
+
+	/// Interactive button with explicit `(width, height)` dimensions.
+
+	pub fun ButtonSized(self, label: String, width: F64, height: F64) -> Bool {
+		self.RenderButtonCore(label, width, height, false)
+	}
+
+	/// Interactive checkbox returning the updated `Bool` state (toggles when clicked or Space/Enter while focused).
+
+	pub fun Checkbox(self, label: String, checked: Bool) -> Bool {
+		self.CheckboxEx(label, checked).value
+	}
+
+	/// Interactive checkbox returning updated value, `changed` flag, and layout `rect`.
+
+	pub fun CheckboxEx(self, label: String, checked: Bool) -> CheckboxResult {
+		let st = self.state
+		let theme = st.theme
+		let scale = MaxI64(1, theme.fontScale)
+		let boxSize = 16.0
+		let gap = 8.0
+		let textSize = MeasureText(label, scale)
+		let autoW = boxSize + gap + textSize.x + 4.0
+		let autoH = MaxF64(theme.itemHeight, MaxF64(boxSize + 4.0, textSize.y + 4.0))
+		let rect = st.layout.AllocateRect(autoW, autoH)
+
+		let id = self.MakeId("chk:" + label)
+		self.RegisterFocusable(id)
+
+		let hovered = self.IsClippedHit(rect)
+		if hovered {
+			st.hoveredId = id
+		}
+		if hovered && st.input.mousePressed {
+			st.activeId = id
+			st.focusedId = id
+			st.anyWidgetPressed = true
+		}
+
+		let focused = st.focusedId == id
+		let active = st.activeId == id
+		var toggled = false
+		if active && st.input.mouseReleased && hovered {
+			toggled = true
+		}
+		if focused && (st.input.HasKey(.Space) || st.input.HasKey(.Enter)) {
+			toggled = true
+		}
+
+		let nextVal = if toggled { !checked } else { checked }
+		let boxY = rect.y + (rect.height - boxSize) * 0.5
+		let boxRect = Rect.New(rect.x, boxY, boxSize, boxSize)
+
+		let fillColor = if nextVal {
+
+			if hovered {
+				theme.accentHover
+			} else {
+				theme.accent
+			}
+		} else {
+			if hovered {
+				theme.controlHover
+			} else {
+				theme.inputBg
+			}
+		}
+
+		let borderColor = if focused { theme.borderFocused } else { theme.border }
+
+		st.drawList.FillRoundedRect(boxRect, 3.0, fillColor)
+		st.drawList.StrokeRect(boxRect, borderColor, theme.borderWidth)
+
+		if nextVal {
+			// Crisp checkmark stroke
+			let p0 = Vec2.New(boxRect.x + 3.0, boxRect.y + boxSize * 0.52)
+			let p1 = Vec2.New(boxRect.x + boxSize * 0.42, boxRect.Bottom() - 3.5)
+			let p2 = Vec2.New(boxRect.Right() - 3.0, boxRect.y + 3.5)
+			st.drawList.Line(p0, p1, theme.accentText, 2.0)
+			st.drawList.Line(p1, p2, theme.accentText, 2.0)
+		}
+
+		let tx = boxRect.Right() + gap
+		let ty = rect.y + MaxF64(0.0, (rect.height - textSize.y) * 0.5)
+		st.drawList.Text(Vec2.New(tx, ty), label, theme.text, scale)
+
+		CheckboxResult{ value: nextVal; changed: toggled; rect: rect }
+	}
+
+	/// Interactive radio button returning `true` when selected/activated by pointer or keyboard.
+
+	pub fun RadioButton(self, label: String, selected: Bool) -> Bool {
+		let st = self.state
+		let theme = st.theme
+		let scale = MaxI64(1, theme.fontScale)
+		let dotSize = 16.0
+		let gap = 8.0
+		let textSize = MeasureText(label, scale)
+		let autoW = dotSize + gap + textSize.x + 4.0
+		let autoH = MaxF64(theme.itemHeight, MaxF64(dotSize + 4.0, textSize.y + 4.0))
+		let rect = st.layout.AllocateRect(autoW, autoH)
+
+		let id = self.MakeId("rad:" + label)
+		self.RegisterFocusable(id)
+
+		let hovered = self.IsClippedHit(rect)
+		if hovered {
+			st.hoveredId = id
+		}
+		if hovered && st.input.mousePressed {
+			st.activeId = id
+			st.focusedId = id
+			st.anyWidgetPressed = true
+		}
+
+		let focused = st.focusedId == id
+		let active = st.activeId == id
+		var clicked = false
+		if active && st.input.mouseReleased && hovered {
+			clicked = true
+		}
+		if focused && (st.input.HasKey(.Space) || st.input.HasKey(.Enter)) {
+			clicked = true
+		}
+
+		let isSel = selected || clicked
+		let outerY = rect.y + (rect.height - dotSize) * 0.5
+		let outerRect = Rect.New(rect.x, outerY, dotSize, dotSize)
+		let outerBg = if hovered { theme.controlHover } else { theme.inputBg }
+		let borderColor = if focused || isSel { theme.borderFocused } else { theme.border }
+
+		st.drawList.FillRoundedRect(outerRect, dotSize * 0.5, outerBg)
+		st.drawList.StrokeRect(outerRect, borderColor, theme.borderWidth)
+
+		if isSel {
+			let innerRect = outerRect.Inset(EdgeInsets.All(4.0))
+			st.drawList.FillRoundedRect(innerRect, innerRect.width * 0.5, theme.accent)
+		}
+
+		let tx = outerRect.Right() + gap
+		let ty = rect.y + MaxF64(0.0, (rect.height - textSize.y) * 0.5)
+		st.drawList.Text(Vec2.New(tx, ty), label, theme.text, scale)
+
+		clicked
+	}
+
+	/// Continuous horizontal slider supporting pointer drag and keyboard arrow/Home/End keys.
+
+	pub fun Slider(self, label: String, value: F64, minVal: F64, maxVal: F64) -> F64 {
+		self.SliderEx(label, value, minVal, maxVal).value
+	}
+
+	/// Extended horizontal slider returning updated value, `changed` flag, and layout `rect`.
+
+	pub fun SliderEx(self, label: String, value: F64, minVal: F64, maxVal: F64) -> SliderResult {
+		let st = self.state
+		let theme = st.theme
+		let scale = MaxI64(1, theme.fontScale)
+		let lo = MinF64(minVal, maxVal)
+		let hi = MaxF64(minVal, maxVal)
+		let span = hi - lo
+		var curVal = ClampF64(value, lo, hi)
+		var changed = false
+
+		let headerH = if label.Len() > 0 { theme.LineHeight() + 4.0 } else { 0.0 }
+		let trackAreaH = 18.0
+		let totalH = headerH + trackAreaH
+		let availW = MaxF64(80.0, st.layout.AvailableWidth())
+		let rect = st.layout.AllocateRect(availW, totalH)
+
+		let id = self.MakeId("sld:" + label)
+		self.RegisterFocusable(id)
+
+		let trackY = rect.y + headerH + (trackAreaH - 6.0) * 0.5
+		let trackRect = Rect.New(rect.x, trackY, rect.width, 6.0)
+		let hitRect = Rect.New(rect.x, rect.y + headerH, rect.width, trackAreaH)
+
+		let hovered = self.IsClippedHit(hitRect)
+		if hovered {
+			st.hoveredId = id
+		}
+		if hovered && st.input.mousePressed {
+			st.activeId = id
+			st.focusedId = id
+			st.anyWidgetPressed = true
+		}
+
+		let focused = st.focusedId == id
+		let active = st.activeId == id
+
+		// Pointer drag update (starts on press and continues while mouseDown)
+		if active && (st.input.mouseDown || st.input.mousePressed) && trackRect.width > 0.0 && span > 0.0 {
+			let t = ClampF64((st.input.mousePos.x - trackRect.x) / trackRect.width, 0.0, 1.0)
+			let next = lo + t * span
+			if AbsF64(next - curVal) > 0.000001 {
+				curVal = next
+				changed = true
+			}
+		}
+
+		// Keyboard navigation while focused
+		if focused && span > 0.0 {
+			let step = span * 0.05
+			if st.input.HasKey(.Left) || st.input.HasKey(.Down) {
+				let next = ClampF64(curVal - step, lo, hi)
+				if next != curVal {
+					curVal = next
+					changed = true
+				}
+			}
+			if st.input.HasKey(.Right) || st.input.HasKey(.Up) {
+				let next = ClampF64(curVal + step, lo, hi)
+				if next != curVal {
+					curVal = next
+					changed = true
+				}
+			}
+			if st.input.HasKey(.Home) && curVal != lo {
+				curVal = lo
+				changed = true
+			}
+			if st.input.HasKey(.End) && curVal != hi {
+				curVal = hi
+				changed = true
+			}
+		}
+
+		// Label + numeric value readout
+		if label.Len() > 0 {
+			st.drawList.Text(Vec2.New(rect.x, rect.y), label, theme.text, scale)
+			let valStr = FormatDecimal1(curVal)
+			let valW = MeasureTextWidth(valStr, scale)
+			let valX = MaxF64(rect.x, rect.Right() - valW)
+			st.drawList.Text(Vec2.New(valX, rect.y), valStr, theme.textMuted, scale)
+		}
+
+		let norm = if span > 0.0 { ClampF64((curVal - lo) / span, 0.0, 1.0) } else { 0.0 }
+		let fillW = trackRect.width * norm
+
+		// Track background & active filled segment
+		st.drawList.FillRoundedRect(trackRect, 3.0, theme.controlBg)
+		if fillW > 0.0 {
+			st.drawList.FillRoundedRect(Rect.New(trackRect.x, trackRect.y, fillW, trackRect.height), 3.0, theme.accent)
+		}
+		if focused {
+			st.drawList.StrokeRect(hitRect, theme.borderFocused, 1.0)
+		}
+
+		// Thumb knob
+		let thumbW = 12.0
+		let thumbH = 14.0
+		let thumbX = ClampF64(trackRect.x + fillW - thumbW * 0.5, trackRect.x, MaxF64(trackRect.x, trackRect.Right() - thumbW))
+		let thumbY = trackRect.CenterY() - thumbH * 0.5
+		let thumbRect = Rect.New(thumbX, thumbY, thumbW, thumbH)
+		let thumbColor = if active {
+			theme.accentActive
+		} else if hovered {
+			theme.accentHover
+		} else {
+			theme.text
+		}
+		st.drawList.FillRoundedRect(thumbRect, 4.0, thumbColor)
+		st.drawList.StrokeRect(thumbRect, theme.border, 1.0)
+
+		SliderResult{ value: curVal; changed: changed; rect: rect }
+	}
+
+	/// Non-interactive horizontal progress bar for `progress` in `[0.0, 1.0]`.
+
+	pub fun ProgressBar(self, progress: F64) -> Rect {
+		let pct = RoundToI64(ClampF64(progress, 0.0, 1.0) * 100.0)
+		self.ProgressBarLabeled(progress, I64ToString(pct) + "%")
+	}
+
+	/// Progress bar with custom overlay `label` (pass `""` to omit label text).
+
+	pub fun ProgressBarLabeled(self, progress: F64, label: String) -> Rect {
+		let st = self.state
+		let theme = st.theme
+		let scale = MaxI64(1, theme.fontScale)
+		let clamped = ClampF64(progress, 0.0, 1.0)
+		let availW = MaxF64(60.0, st.layout.AvailableWidth())
+		let barH = MaxF64(18.0, theme.TextHeight() + 8.0)
+		let rect = st.layout.AllocateRect(availW, barH)
+
+		st.drawList.FillRoundedRect(rect, theme.cornerRadius, theme.controlBg)
+		let fillW = rect.width * clamped
+		if fillW > 0.0 {
+			st.drawList.FillRoundedRect(Rect.New(rect.x, rect.y, fillW, rect.height), theme.cornerRadius, theme.accent)
+		}
+		st.drawList.StrokeRect(rect, theme.border, theme.borderWidth)
+
+		if label.Len() > 0 {
+			let textSize = MeasureText(label, scale)
+			let tx = rect.x + MaxF64(4.0, (rect.width - textSize.x) * 0.5)
+			let ty = rect.y + MaxF64(2.0, (rect.height - textSize.y) * 0.5)
+			st.drawList.PushClip(rect)
+			st.drawList.Text(Vec2.New(tx, ty), label, theme.text, scale)
+			st.drawList.PopClip()
+		}
+		rect
+	}
+
+	/// Single-line interactive text input with focus, cursor movement, typing, backspace, and placeholder.
+
+	pub fun TextInput(self, idLabel: String, value: String, placeholder: String) -> String {
+		self.TextInputEx(idLabel, value, placeholder).value
+	}
+
+	/// Extended text input returning updated string, `changed`, `submitted`, `cursor`, and `rect`.
+
+	pub fun TextInputEx(self, idLabel: String, value: String, placeholder: String) -> TextInputResult {
+		let st = self.state
+		let theme = st.theme
+		let scale = MaxI64(1, theme.fontScale)
+		let availW = MaxF64(100.0, st.layout.AvailableWidth())
+		let boxH = MaxF64(theme.itemHeight, theme.TextHeight() + 10.0)
+		let rect = st.layout.AllocateRect(availW, boxH)
+
+		let id = self.MakeId("inp:" + idLabel)
+		self.RegisterFocusable(id)
+
+		let padX = 6.0
+		let textX = rect.x + padX
+		let charAdv = theme.CharAdvance()
+
+		var curText = value
+		var cursor = match st.textCursors.Get(id) {
+			.Some(c) => ClampI64(c, 0, curText.Len())
+			.None => curText.Len()
+		}
+		var changed = false
+		var submitted = false
+
+		let hovered = self.IsClippedHit(rect)
+		if hovered {
+			st.hoveredId = id
+		}
+		if hovered && st.input.mousePressed {
+			st.activeId = id
+			st.focusedId = id
+			st.anyWidgetPressed = true
+			let relX = st.input.mousePos.x - textX
+			cursor = ClampI64(RoundToI64(relX / charAdv), 0, curText.Len())
+		}
+
+		var focused = st.focusedId == id
+		if focused {
+			var k = 0
+			for k < st.input.keysPressed.Len() {
+				let ev = st.input.keysPressed[k]
+				match ev.key {
+					.Left => {
+						cursor = MaxI64(0, cursor - 1)
+					}
+					.Right => {
+						cursor = MinI64(curText.Len(), cursor + 1)
+					}
+					.Home => {
+						cursor = 0
+					}
+					.End => {
+						cursor = curText.Len()
+					}
+					.Backspace => {
+						if cursor > 0 {
+							curText = DeleteByteAt(curText, cursor - 1)
+							cursor -= 1
+							changed = true
+						}
+					}
+					.Delete => {
+						if cursor < curText.Len() {
+							curText = DeleteByteAt(curText, cursor)
+							changed = true
+						}
+					}
+					.Enter => {
+						submitted = true
+					}
+					.Escape => {
+						st.focusedId = 0u64
+						focused = false
+					}
+					_ => {}
+				}
+				k += 1
+			}
+
+			if focused && st.input.textInput.Len() > 0 {
+				let clean = FilterPrintableAscii(st.input.textInput)
+				if clean.Len() > 0 {
+					curText = InsertStringAt(curText, cursor, clean)
+					cursor += clean.Len()
+					changed = true
+				}
+			}
+		}
+
+		st.textCursors.Set(id, cursor)
+
+		// Render box & focus highlight
+		let borderColor = if focused {
+			theme.borderFocused
+		} else if hovered {
+			theme.controlHover
+		} else {
+			theme.border
+		}
+		st.drawList.FillRoundedRect(rect, theme.cornerRadius, theme.inputBg)
+		st.drawList.StrokeRect(rect, borderColor, theme.borderWidth)
+
+		// Clipped text & caret
+		let inner = rect.Inset(EdgeInsets.Symmetric(padX, 2.0))
+		let ty = rect.y + MaxF64(2.0, (rect.height - theme.TextHeight()) * 0.5)
+		st.drawList.PushClip(inner)
+		if curText.Len() > 0 {
+			st.drawList.Text(Vec2.New(textX, ty), curText, theme.text, scale)
+		} else if placeholder.Len() > 0 {
+			st.drawList.Text(Vec2.New(textX, ty), placeholder, theme.textMuted, scale)
+		}
+		if focused {
+			let caretX = textX + cursor as F64 * charAdv
+			st.drawList.Line(Vec2.New(caretX, rect.y + 4.0), Vec2.New(caretX, rect.Bottom() - 4.0), theme.borderFocused, 1.0)
+		}
+		st.drawList.PopClip()
+
+		TextInputResult{
+			value: curText
+			changed: changed
+			submitted: submitted
+			cursor: cursor
+			rect: rect
+		}
+	}
+
+	/// Horizontal tab bar switcher returning the active tab index (`0 ..< labels.Len()`).
+
+	pub fun Tabs(self, idLabel: String, labels: List[String], activeIndex: I64) -> I64 {
+		let st = self.state
+		let theme = st.theme
+		let scale = MaxI64(1, theme.fontScale)
+		let count = labels.Len()
+		if count == 0 { return 0 }
+
+		var selected = ClampI64(activeIndex, 0, count - 1)
+		let availW = MaxF64(80.0, st.layout.AvailableWidth())
+		let barH = MaxF64(theme.itemHeight + 2.0, theme.TextHeight() + 12.0)
+		let barRect = st.layout.AllocateRect(availW, barH)
+
+		let baseId = self.MakeId("tabs:" + idLabel)
+		let tabW = barRect.width / count as F64
+
+		var i = 0
+		for i < count {
+			let tabRect = Rect.New(barRect.x + i as F64 * tabW, barRect.y, tabW, barRect.height)
+			let tabId = HashWidgetId(baseId, labels[i] + "#" + I64ToString(i))
+			self.RegisterFocusable(tabId)
+
+			let hovered = self.IsClippedHit(tabRect)
+			if hovered {
+				st.hoveredId = tabId
+			}
+			if hovered && st.input.mousePressed {
+				st.activeId = tabId
+				st.focusedId = tabId
+				st.anyWidgetPressed = true
+			}
+
+			let focused = st.focusedId == tabId
+			let active = st.activeId == tabId
+			if active && st.input.mouseReleased && hovered {
+				selected = i
+			}
+			if focused {
+				if st.input.HasKey(.Enter) || st.input.HasKey(.Space) {
+					selected = i
+				} else if st.input.HasKey(.Left) && i > 0 {
+					selected = i - 1
+				} else if st.input.HasKey(.Right) && i + 1 < count {
+					selected = i + 1
+				}
+			}
+
+			let isSelected = selected == i
+			let bg = if isSelected {
+				theme.surface
+			} else if hovered {
+				theme.controlHover
+			} else {
+				theme.surfaceAlt
+			}
+			let txtColor = if isSelected { theme.text } else { theme.textMuted }
+
+			st.drawList.FillRect(tabRect, bg)
+			if focused {
+				st.drawList.StrokeRect(tabRect, theme.borderFocused, 1.0)
+			}
+			if isSelected {
+				st.drawList.FillRect(Rect.New(tabRect.x, tabRect.Bottom() - 2.0, tabRect.width, 2.0), theme.accent)
+			}
+
+			let textSize = MeasureText(labels[i], scale)
+			let tx = tabRect.x + MaxF64(4.0, (tabRect.width - textSize.x) * 0.5)
+			let ty = tabRect.y + MaxF64(2.0, (tabRect.height - textSize.y) * 0.5)
+			st.drawList.PushClip(tabRect)
+			st.drawList.Text(Vec2.New(tx, ty), labels[i], txtColor, scale)
+			st.drawList.PopClip()
+
+			i += 1
+		}
+
+		st.drawList.Line(Vec2.New(barRect.x, barRect.Bottom()), Vec2.New(barRect.Right(), barRect.Bottom()), theme.border, 1.0)
+		selected
+	}
+
+	/// Begins a titled panel container (`height <= 0.0` fills remaining vertical space).
+	/// Must be paired with `EndPanel()`.
+
+	pub fun BeginPanel(self, title: String, height: F64) {
+		let st = self.state
+		let theme = st.theme
+		let scale = MaxI64(1, theme.fontScale)
+		let w = st.layout.AvailableWidth()
+		let h = if height > 0.0 { height } else { st.layout.AvailableHeight() }
+		let outer = st.layout.AllocateRect(w, h)
+
+		let headerH = if title.Len() > 0 { MaxF64(24.0, theme.TextHeight() + 12.0) } else { 0.0 }
+		st.drawList.FillRoundedRect(outer, theme.cornerRadius, theme.surface)
+		if headerH > 0.0 {
+			let headerRect = Rect.New(outer.x, outer.y, outer.width, MinF64(headerH, outer.height))
+			st.drawList.FillRect(headerRect, theme.panelHeader)
+			st.drawList.Line(Vec2.New(headerRect.x, headerRect.Bottom()), Vec2.New(headerRect.Right(), headerRect.Bottom()), theme.border, 1.0)
+			let ty = headerRect.y + MaxF64(2.0, (headerRect.height - theme.TextHeight()) * 0.5)
+			st.drawList.PushClip(headerRect)
+			st.drawList.Text(Vec2.New(headerRect.x + theme.padding, ty), title, theme.text, scale)
+			st.drawList.PopClip()
+		}
+		st.drawList.StrokeRect(outer, theme.border, theme.borderWidth)
+
+		let bodyOuter = Rect.New(outer.x, outer.y + headerH, outer.width, MaxF64(0.0, outer.height - headerH))
+		let bodyInner = bodyOuter.Inset(EdgeInsets.All(theme.padding))
+		st.drawList.PushClip(bodyOuter)
+		st.layout.BeginVStackIn(bodyInner, theme.spacing, .Stretch)
+		st.activePanels.Push(ActivePanelInfo{ outerRect: outer; pushedClip: true })
+		self.PushId("panel:" + title)
+	}
+
+	/// Ends the innermost `BeginPanel` container and returns its outer bounding rectangle.
+
+	pub fun EndPanel(self) -> Rect {
+		let st = self.state
+		self.PopId()
+		_ = st.layout.End()
+		let info = if st.activePanels.Len() > 0 { st.activePanels.Pop() } else { ActivePanelInfo{ outerRect: Rect.Zero(); pushedClip: false } }
+		if info.pushedClip {
+			st.drawList.PopClip()
+		}
+		info.outerRect
+	}
+
+	/// Scoped helper rendering `body` inside a titled `Panel`.
+
+	pub fun Panel(self, title: String, height: F64, body: () -> Unit) -> Rect {
+		self.BeginPanel(title, height)
+		body()
+		self.EndPanel()
+	}
+
+	/// Begins an elevated card container with optional `title` and inner padding.
+	/// Must be paired with `EndCard()`.
+
+	pub fun BeginCard(self, title: String, height: F64) {
+		let st = self.state
+		let theme = st.theme
+		let scale = MaxI64(1, theme.fontScale)
+		let w = st.layout.AvailableWidth()
+		let h = if height > 0.0 { height } else { st.layout.AvailableHeight() }
+		let outer = st.layout.AllocateRect(w, h)
+
+		st.drawList.FillRoundedRect(outer, theme.cornerRadius + 2.0, theme.surfaceAlt)
+		st.drawList.StrokeRect(outer, theme.border, theme.borderWidth)
+
+		let inner = outer.Inset(EdgeInsets.All(theme.padding))
+		st.drawList.PushClip(outer)
+		st.layout.BeginVStackIn(inner, theme.spacing, .Stretch)
+		st.activePanels.Push(ActivePanelInfo{ outerRect: outer; pushedClip: true })
+		self.PushId("card:" + title)
+
+		if title.Len() > 0 {
+			let titleRect = st.layout.AllocateRect(inner.width, theme.TextHeight() + 4.0)
+			st.drawList.Text(Vec2.New(titleRect.x, titleRect.y), title, theme.text, scale)
+			_ = self.Separator()
+		}
+	}
+
+	/// Ends the innermost `BeginCard` container and returns its outer bounding rectangle.
+
+	pub fun EndCard(self) -> Rect {
+		self.EndPanel()
+	}
+
+	/// Scoped helper rendering `body` inside a `Card`.
+
+	pub fun Card(self, title: String, height: F64, body: () -> Unit) -> Rect {
+		self.BeginCard(title, height)
+		body()
+		self.EndCard()
+	}
+
+	/// Begins a clipped scrollable vertical container responding to mouse wheel `scrollDelta`.
+	/// Returns the active scroll offset for this frame. Must be paired with `EndScrollArea()`.
+
+	pub fun BeginScrollArea(self, idLabel: String, height: F64) -> Vec2 {
+		let st = self.state
+		let theme = st.theme
+		let id = self.MakeId("scroll:" + idLabel)
+		let w = st.layout.AvailableWidth()
+		let h = if height > 0.0 { height } else { st.layout.AvailableHeight() }
+		let viewport = st.layout.AllocateRect(w, h)
+
+		var offset = st.scrollOffsets.Get(id) ?? Vec2.Zero()
+		let hovered = self.IsClippedHit(viewport)
+		if hovered && (st.input.scrollDelta.x != 0.0 || st.input.scrollDelta.y != 0.0) {
+			var nextX = MaxF64(0.0, offset.x + st.input.scrollDelta.x)
+			var nextY = MaxF64(0.0, offset.y + st.input.scrollDelta.y)
+			match st.scrollContentHeights.Get(id) {
+				.Some(prevH) => {
+					let maxY = MaxF64(0.0, prevH - viewport.height)
+					nextY = ClampF64(nextY, 0.0, maxY)
+				}
+				.None => {}
+			}
+			offset = Vec2.New(nextX, nextY)
+			st.scrollOffsets.Set(id, offset)
+		}
+
+		// Background & border
+		st.drawList.FillRect(viewport, theme.surface)
+		st.drawList.StrokeRect(viewport, theme.border, theme.borderWidth)
+
+		// Clip all inner children to viewport
+		st.drawList.PushClip(viewport)
+
+		let pad = 4.0
+		let innerW = MaxF64(0.0, viewport.width - theme.scrollbarWidth - pad * 2.0)
+		let innerH = MaxF64(0.0, viewport.height - pad * 2.0)
+		let contentViewport = Rect.New(viewport.x + pad, viewport.y + pad, innerW, innerH)
+		st.layout.BeginScroll(contentViewport, offset, theme.spacing, .Stretch)
+		st.activeScrolls.Push(ActiveScrollInfo{ id: id; viewport: viewport; offset: offset })
+		self.PushId("scroll:" + idLabel)
+		offset
+	}
+
+	/// Ends the innermost `BeginScrollArea`, clamps stored scroll offset, draws a scrollbar if needed,
+	/// pops the scissor clip, and returns `ScrollAreaState`.
+
+	pub fun EndScrollArea(self) -> ScrollAreaState {
+		let st = self.state
+		let theme = st.theme
+		self.PopId()
+		let contentRect = st.layout.End()
+		let info = if st.activeScrolls.Len() > 0 { st.activeScrolls.Pop() } else { ActiveScrollInfo{ id: 0u64; viewport: Rect.Zero(); offset: Vec2.Zero() } }
+
+		let contentHeight = contentRect.height + 8.0
+		let maxScrollY = MaxF64(0.0, contentHeight - info.viewport.height)
+		let clampedY = ClampF64(info.offset.y, 0.0, maxScrollY)
+		let finalOffset = Vec2.New(info.offset.x, clampedY)
+
+		if info.id != 0u64 {
+			st.scrollContentHeights.Set(info.id, contentHeight)
+			st.scrollOffsets.Set(info.id, finalOffset)
+		}
+
+		// Draw vertical scrollbar when content overflows viewport
+		if maxScrollY > 0.0 && info.viewport.height > 8.0 {
+			let sbW = theme.scrollbarWidth
+			let trackX = info.viewport.Right() - sbW - 2.0
+			let trackY = info.viewport.y + 2.0
+			let trackH = MaxF64(0.0, info.viewport.height - 4.0)
+			let trackRect = Rect.New(trackX, trackY, sbW, trackH)
+			st.drawList.FillRoundedRect(trackRect, sbW * 0.5, theme.controlBg)
+
+			let ratio = ClampF64(info.viewport.height / contentHeight, 0.1, 1.0)
+			let thumbH = MaxF64(16.0, trackH * ratio)
+			let scrollFrac = clampedY / maxScrollY
+			let thumbY = trackY + (trackH - thumbH) * scrollFrac
+			let thumbRect = Rect.New(trackX, thumbY, sbW, thumbH)
+			st.drawList.FillRoundedRect(thumbRect, sbW * 0.5, theme.border)
+		}
+
+		st.drawList.PopClip()
+		ScrollAreaState{
+			offset: finalOffset
+			contentHeight: contentHeight
+			viewportHeight: info.viewport.height
+			maxScrollY: maxScrollY
+		}
+	}
+
+	/// Scoped helper rendering `body` inside a `ScrollArea`.
+
+	pub fun ScrollArea(self, idLabel: String, height: F64, body: () -> Unit) -> ScrollAreaState {
+		_ = self.BeginScrollArea(idLabel, height)
+		body()
+		self.EndScrollArea()
+	}
+}

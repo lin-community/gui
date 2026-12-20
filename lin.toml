@@ -1,0 +1,10 @@
+[package]
+name = "gui"
+version = "0.1.0"
+lin = ">=0.18.0"
+entry = "src"
+description = "Pure-Lin renderer-agnostic immediate-mode cross-platform GUI library with flex/grid layout, themes, widgets, DrawList, and software RGBA rasterizer."
+description_zh = "纯 Lin 渲染器无关的即时模式跨平台 GUI 库，内置弹性/网格布局引擎、明暗主题、完整控件集、DrawList 命令流与软件 RGBA 光栅化器。"
+license = "Apache-2.0"
+
+[dependencies]

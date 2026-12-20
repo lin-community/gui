@@ -1,0 +1,530 @@
+//! Input event model (`GuiInput`, `Key`, `KeyEvent`), deterministic widget ID hashing,
+//! and immediate-mode `UiContext` managing frame lifecycle, layout, draw commands,
+//! hover/active/focus state, and keyboard Tab traversal.
+
+// --- Keyboard & Pointer Input ---
+
+/// Logical keyboard keys supported for widget interaction and focus navigation.
+pub enum Key {
+	None
+	Tab
+	Enter
+	Space
+	Escape
+	Backspace
+	Delete
+	Left
+	Right
+	Up
+	Down
+	Home
+	End
+}
+
+/// Keyboard press event with modifier flags.
+pub struct KeyEvent {
+	pub key: Key
+	pub shift: Bool
+	pub ctrl: Bool
+	pub alt: Bool
+}
+
+def KeyEvent {
+	pub fun New(key: Key) -> KeyEvent {
+		KeyEvent{
+			key: key
+			shift: false
+			ctrl: false
+			alt: false
+		}
+	}
+
+	pub fun WithMods(key: Key, shift: Bool, ctrl: Bool, alt: Bool) -> KeyEvent {
+		KeyEvent{
+			key: key
+			shift: shift
+			ctrl: ctrl
+			alt: alt
+		}
+	}
+}
+
+/// Per-frame snapshot of pointer, scroll, keyboard, and text input fed into `UiContext.BeginFrame`.
+pub struct GuiInput {
+	pub mousePos: Vec2
+	pub mouseDown: Bool
+	pub mousePressed: Bool
+	pub mouseReleased: Bool
+	pub scrollDelta: Vec2
+	pub keysPressed: List[KeyEvent]
+	pub textInput: String
+}
+
+def GuiInput {
+	/// Creates an empty input state with pointer at `(-1, -1)` so nothing is accidentally hovered.
+	pub fun New() -> GuiInput {
+		GuiInput{
+			mousePos: Vec2.New(-1.0, -1.0)
+			mouseDown: false
+			mousePressed: false
+			mouseReleased: false
+			scrollDelta: Vec2.Zero()
+			keysPressed: []
+			textInput: ""
+		}
+	}
+
+	/// Sets pointer position and primary button held state.
+	/// Press/release edge transitions are automatically derived across frames by `UiContext.BeginFrame`.
+
+	pub fun WithMouse(self, x: F64, y: F64, down: Bool) -> GuiInput {
+		var inp = self
+		inp.mousePos = Vec2.New(x, y)
+		inp.mouseDown = down
+		inp
+	}
+
+	/// Sets pointer position without changing button state.
+
+	pub fun WithMousePos(self, x: F64, y: F64) -> GuiInput {
+		var inp = self
+		inp.mousePos = Vec2.New(x, y)
+		inp
+	}
+
+	/// Explicitly marks a single-frame synthetic click (both press and release) at `(x, y)`.
+
+	pub fun WithClick(self, x: F64, y: F64) -> GuiInput {
+		var inp = self
+		inp.mousePos = Vec2.New(x, y)
+		inp.mouseDown = false
+		inp.mousePressed = true
+		inp.mouseReleased = true
+		inp
+	}
+
+	/// Adds scroll wheel delta `(dx, dy)` in logical pixels (positive `dy` scrolls down).
+
+	pub fun WithScroll(self, dx: F64, dy: F64) -> GuiInput {
+		var inp = self
+		inp.scrollDelta = Vec2.New(dx, dy)
+		inp
+	}
+
+	/// Appends a key press event with no modifiers.
+
+	pub fun WithKey(self, key: Key) -> GuiInput {
+		var inp = self
+		var keys: List[KeyEvent] = []
+		var i = 0
+		for i < inp.keysPressed.Len() {
+			keys.Push(inp.keysPressed[i])
+			i += 1
+		}
+		keys.Push(KeyEvent.New(key))
+		inp.keysPressed = keys
+		inp
+	}
+
+	/// Appends a key press event with modifier flags.
+
+	pub fun WithKeyMod(self, key: Key, shift: Bool, ctrl: Bool, alt: Bool) -> GuiInput {
+		var inp = self
+		var keys: List[KeyEvent] = []
+		var i = 0
+		for i < inp.keysPressed.Len() {
+			keys.Push(inp.keysPressed[i])
+			i += 1
+		}
+		keys.Push(KeyEvent.WithMods(key, shift, ctrl, alt))
+		inp.keysPressed = keys
+		inp
+	}
+
+	/// Sets text typed during this frame.
+
+	pub fun WithText(self, text: String) -> GuiInput {
+		var inp = self
+		inp.textInput = text
+		inp
+	}
+
+	/// Returns `true` if `key` was pressed this frame.
+
+	pub fun HasKey(self, key: Key) -> Bool {
+		var i = 0
+		for i < self.keysPressed.Len() {
+			if self.keysPressed[i].key == key { return true }
+			i += 1
+		}
+		false
+	}
+
+	/// Returns `true` if `Key.Tab` was pressed without Shift.
+
+	pub fun HasTabForward(self) -> Bool {
+		var i = 0
+		for i < self.keysPressed.Len() {
+			let ev = self.keysPressed[i]
+			if ev.key == Key.Tab && !ev.shift { return true }
+			i += 1
+		}
+		false
+	}
+
+	/// Returns `true` if `Shift+Tab` was pressed.
+
+	pub fun HasTabBackward(self) -> Bool {
+		var i = 0
+		for i < self.keysPressed.Len() {
+			let ev = self.keysPressed[i]
+			if ev.key == Key.Tab && ev.shift { return true }
+			i += 1
+		}
+		false
+	}
+}
+
+// --- Deterministic Widget ID Hashing (FNV-1a 64-bit) ---
+
+const FNV_OFFSET_BASIS: U64 = 0xcbf29ce484222325u64
+const FNV_PRIME: U64 = 0x100000001b3u64
+
+/// Deterministically hashes `label` combined with `seed` into a non-zero 64-bit widget ID.
+pub fun HashWidgetId(seed: U64, label: String) -> U64 {
+	var h = if seed == 0u64 { FNV_OFFSET_BASIS } else { seed }
+	h = (h ^ 0xffu64) * FNV_PRIME
+	var i = 0
+	for i < label.Len() {
+		h = (h ^ label.ByteAt(i) as U64) * FNV_PRIME
+		i += 1
+	}
+	if h == 0u64 {
+		1u64
+	} else {
+		h
+	}
+}
+
+// --- Internal Container Tracking ---
+
+struct ActiveScrollInfo {
+	id: U64
+	viewport: Rect
+	offset: Vec2
+}
+
+struct ActivePanelInfo {
+	outerRect: Rect
+	pushedClip: Bool
+}
+
+struct UiState {
+	theme: Theme
+	viewport: Rect
+	layout: LayoutStack
+	drawList: DrawList
+	input: GuiInput
+	prevMouseDown: Bool
+	hoveredId: U64
+	activeId: U64
+	focusedId: U64
+	anyWidgetPressed: Bool
+	focusOrder: List[U64]
+	prevFocusOrder: List[U64]
+	idStack: List[U64]
+	scrollOffsets: Map[U64, Vec2]
+	scrollContentHeights: Map[U64, F64]
+	textCursors: Map[U64, I64]
+	activeScrolls: List[ActiveScrollInfo]
+	activePanels: List[ActivePanelInfo]
+	frameCount: I64
+}
+
+/// Immediate-mode cross-platform GUI context managing layout, input hit-testing,
+/// hover/active/focus lifecycles, keyboard navigation, and renderer-agnostic `DrawList` emission.
+pub struct UiContext {
+	state: ^UiState
+}
+
+def UiContext {
+	/// Creates a new `UiContext` for a viewport of `(width, height)` using `Theme.Dark()`.
+	pub fun New(width: F64, height: F64) -> UiContext {
+		UiContext.WithTheme(width, height, Theme.Dark())
+	}
+
+	/// Creates a new `UiContext` with a custom `Theme`.
+
+	pub fun WithTheme(width: F64, height: F64, theme: Theme) -> UiContext {
+		let vp = Rect.New(0.0, 0.0, width, height)
+		let st = box UiState{
+			theme: theme
+			viewport: vp
+			layout: LayoutStack.New(vp)
+			drawList: DrawList.New()
+			input: GuiInput.New()
+			prevMouseDown: false
+			hoveredId: 0u64
+			activeId: 0u64
+			focusedId: 0u64
+			anyWidgetPressed: false
+			focusOrder: []
+			prevFocusOrder: []
+			idStack: []
+			scrollOffsets: Map.New()
+			scrollContentHeights: Map.New()
+			textCursors: Map.New()
+			activeScrolls: []
+			activePanels: []
+			frameCount: 0
+		}
+		UiContext{ state: st }
+	}
+
+	/// Begins a new UI frame with `input`, computing press/release transitions and handling Tab focus traversal.
+
+	pub fun BeginFrame(self, input: GuiInput) {
+		let st = self.state
+		st.frameCount += 1
+
+		var eff = input
+		eff.mousePressed = input.mousePressed || input.mouseDown && !st.prevMouseDown
+		eff.mouseReleased = input.mouseReleased || !input.mouseDown && st.prevMouseDown
+		st.input = eff
+
+		// Keyboard Tab / Shift+Tab focus traversal using focusable order from the previous frame.
+		let count = st.prevFocusOrder.Len()
+		if count > 0 {
+			if eff.HasTabForward() {
+				var curIdx = -1
+				var i = 0
+				for i < count {
+					if st.prevFocusOrder[i] == st.focusedId {
+						curIdx = i
+						break
+					}
+					i += 1
+				}
+				let nextIdx = if curIdx < 0 { 0 } else { (curIdx + 1) % count }
+				st.focusedId = st.prevFocusOrder[nextIdx]
+			} else if eff.HasTabBackward() {
+				var curIdx = -1
+				var i = 0
+				for i < count {
+					if st.prevFocusOrder[i] == st.focusedId {
+						curIdx = i
+						break
+					}
+					i += 1
+				}
+				let prevIdx = if curIdx < 0 { count - 1 } else { (curIdx + count - 1) % count }
+				st.focusedId = st.prevFocusOrder[prevIdx]
+			}
+		}
+
+		st.drawList.Clear()
+		st.layout.Reset(st.viewport)
+		st.idStack = []
+		st.hoveredId = 0u64
+		st.anyWidgetPressed = false
+		st.focusOrder = []
+		st.activeScrolls = []
+		st.activePanels = []
+	}
+
+	/// Completes the current frame, updates persistent interaction state, and returns the recorded `DrawList`.
+
+	pub fun EndFrame(self) -> DrawList {
+		let st = self.state
+		if st.input.mousePressed && !st.anyWidgetPressed {
+			st.focusedId = 0u64
+		}
+		if st.input.mouseReleased {
+			st.activeId = 0u64
+		}
+		st.prevFocusOrder = st.focusOrder
+		st.prevMouseDown = st.input.mouseDown
+		st.drawList
+	}
+
+	/// Emits a solid background fill covering the entire viewport using `theme.background`.
+
+	pub fun FillBackground(self) {
+		self.state.drawList.FillRect(self.state.viewport, self.state.theme.background)
+	}
+
+	pub fun SetViewport(self, width: F64, height: F64) {
+		self.state.viewport = Rect.New(0.0, 0.0, width, height)
+	}
+
+	pub fun Viewport(self) -> Rect {
+		self.state.viewport
+	}
+
+	pub fun SetTheme(self, theme: Theme) {
+		self.state.theme = theme
+	}
+
+	pub fun Theme(self) -> Theme {
+		self.state.theme
+	}
+
+	pub fun DrawList(self) -> DrawList {
+		self.state.drawList
+	}
+
+	pub fun FrameCount(self) -> I64 {
+		self.state.frameCount
+	}
+
+	pub fun HoveredId(self) -> U64 {
+		self.state.hoveredId
+	}
+
+	pub fun ActiveId(self) -> U64 {
+		self.state.activeId
+	}
+
+	pub fun FocusedId(self) -> U64 {
+		self.state.focusedId
+	}
+
+	pub fun SetFocus(self, id: U64) {
+		self.state.focusedId = id
+	}
+
+	pub fun ClearFocus(self) {
+		self.state.focusedId = 0u64
+	}
+
+	pub fun Input(self) -> GuiInput {
+		self.state.input
+	}
+
+	/// Current deterministic ID seed from the ID scope stack.
+
+	fun CurrentIdSeed(self) -> U64 {
+		let n = self.state.idStack.Len()
+		if n == 0 {
+			FNV_OFFSET_BASIS
+		} else {
+			self.state.idStack[n - 1]
+		}
+	}
+
+	/// Computes a deterministic non-zero widget ID scoped by any active `PushId` scopes.
+
+	pub fun MakeId(self, label: String) -> U64 {
+		HashWidgetId(self.CurrentIdSeed(), label)
+	}
+
+	/// Pushes a string ID scope to disambiguate identically labeled widgets.
+
+	pub fun PushId(self, label: String) {
+		let next = self.MakeId(label)
+		self.state.idStack.Push(next)
+	}
+
+	/// Pushes an integer ID scope (useful inside loops).
+
+	pub fun PushIdInt(self, index: I64) {
+		self.PushId(I64ToString(index))
+	}
+
+	/// Pops the innermost ID scope.
+
+	pub fun PopId(self) {
+		if self.state.idStack.Len() > 0 {
+			_ = self.state.idStack.Pop()
+		}
+	}
+
+	/// Registers a widget ID as eligible for Tab keyboard focus cycling.
+
+	pub fun RegisterFocusable(self, id: U64) {
+		self.state.focusOrder.Push(id)
+	}
+
+	/// Returns `true` if the mouse pointer is inside `rect` and not clipped out by any active scissor rect.
+
+	pub fun IsClippedHit(self, rect: Rect) -> Bool {
+		let pos = self.state.input.mousePos
+		if !rect.Contains(pos) { return false }
+		match self.state.drawList.CurrentClip() {
+			.Some(clip) => clip.Contains(pos)
+			.None => true
+		}
+	}
+
+	/// Returns the persisted scroll offset for a `ScrollArea` widget ID.
+
+	pub fun GetScrollOffset(self, idLabel: String) -> Vec2 {
+		let id = self.MakeId("scroll:" + idLabel)
+		self.state.scrollOffsets.Get(id) ?? Vec2.Zero()
+	}
+
+	/// Explicitly sets the scroll offset for a `ScrollArea` widget ID.
+
+	pub fun SetScrollOffset(self, idLabel: String, offset: Vec2) {
+		let id = self.MakeId("scroll:" + idLabel)
+		self.state.scrollOffsets.Set(id, Vec2.New(MaxF64(0.0, offset.x), MaxF64(0.0, offset.y)))
+	}
+
+	// --- Layout Forwarding Methods ---
+
+	pub fun BeginVStack(self, spacing: F64, align: Align) {
+		self.state.layout.BeginVStack(spacing, align)
+	}
+
+	pub fun BeginVStackDefault(self) {
+		self.state.layout.BeginVStack(self.state.theme.spacing, .Stretch)
+	}
+
+	pub fun BeginHStack(self, spacing: F64, align: Align) {
+		self.state.layout.BeginHStack(spacing, align)
+	}
+
+	pub fun BeginHStackSized(self, spacing: F64, align: Align, height: F64) {
+		self.state.layout.BeginHStackSized(spacing, align, height)
+	}
+
+	pub fun BeginPadding(self, insets: EdgeInsets) {
+		self.state.layout.BeginPadding(insets)
+	}
+
+	pub fun BeginGrid(self, columns: I64, colSpacing: F64, rowSpacing: F64, rowHeight: F64) {
+		self.state.layout.BeginGrid(columns, colSpacing, rowSpacing, rowHeight)
+	}
+
+	pub fun BeginFlexHStack(self, specs: List[SizeSpec], spacing: F64, align: Align, height: F64) {
+		self.state.layout.BeginFlexHStack(specs, spacing, align, height)
+	}
+
+	pub fun BeginFlexVStack(self, specs: List[SizeSpec], spacing: F64, align: Align, width: F64) {
+		self.state.layout.BeginFlexVStack(specs, spacing, align, width)
+	}
+
+	pub fun Spacer(self, size: F64) {
+		self.state.layout.Spacer(size)
+	}
+
+	pub fun EndLayout(self) -> Rect {
+		self.state.layout.End()
+	}
+
+	pub fun Allocate(self, mainSpec: SizeSpec, autoW: F64, autoH: F64) -> Rect {
+		self.state.layout.Allocate(mainSpec, autoW, autoH)
+	}
+
+	pub fun AllocateRect(self, w: F64, h: F64) -> Rect {
+		self.state.layout.AllocateRect(w, h)
+	}
+
+	pub fun AvailableWidth(self) -> F64 {
+		self.state.layout.AvailableWidth()
+	}
+
+	pub fun AvailableHeight(self) -> F64 {
+		self.state.layout.AvailableHeight()
+	}
+}

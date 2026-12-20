@@ -1,0 +1,640 @@
+//! Geometry primitives (`Vec2`, `Rect`, `EdgeInsets`), `Color` (RGBA8 + Porter-Duff alpha blend + hex parsing),
+//! and customizable `Theme` presets (`Dark` / `Light`) for the pure-Lin `gui` library.
+
+// --- Internal Numeric Helpers ---
+
+fun MinF64(a: F64, b: F64) -> F64 {
+	if a < b {
+		a
+	} else {
+		b
+	}
+}
+
+fun MaxF64(a: F64, b: F64) -> F64 {
+	if a > b {
+		a
+	} else {
+		b
+	}
+}
+
+fun ClampF64(v: F64, lo: F64, hi: F64) -> F64 {
+	if v < lo {
+		lo
+	} else if v > hi {
+		hi
+	} else {
+		v
+	}
+}
+
+fun AbsF64(v: F64) -> F64 {
+	if v < 0.0 {
+		-v
+	} else {
+		v
+	}
+}
+
+fun MinI64(a: I64, b: I64) -> I64 {
+	if a < b {
+		a
+	} else {
+		b
+	}
+}
+
+fun MaxI64(a: I64, b: I64) -> I64 {
+	if a > b {
+		a
+	} else {
+		b
+	}
+}
+
+fun ClampI64(v: I64, lo: I64, hi: I64) -> I64 {
+	if v < lo {
+		lo
+	} else if v > hi {
+		hi
+	} else {
+		v
+	}
+}
+
+fun AbsI64(v: I64) -> I64 {
+	if v < 0 {
+		-v
+	} else {
+		v
+	}
+}
+
+fun FloorToI64(v: F64) -> I64 {
+	let i = v as I64
+	if i as F64 > v {
+		i - 1
+	} else {
+		i
+	}
+}
+
+fun CeilToI64(v: F64) -> I64 {
+	let i = v as I64
+	if i as F64 < v {
+		i + 1
+	} else {
+		i
+	}
+}
+
+fun RoundToI64(v: F64) -> I64 {
+	if v >= 0.0 {
+		(v + 0.5) as I64
+	} else {
+		(v - 0.5) as I64
+	}
+}
+
+// --- Geometry ---
+
+/// 2D floating-point vector or screen-space point.
+pub struct Vec2 {
+	pub x: F64
+	pub y: F64
+}
+
+def Vec2 {
+	pub fun New(x: F64, y: F64) -> Vec2 {
+		Vec2{ x: x; y: y }
+	}
+
+	pub fun Zero() -> Vec2 {
+		Vec2{ x: 0.0; y: 0.0 }
+	}
+
+	pub fun Add(self, other: Vec2) -> Vec2 {
+		Vec2{ x: self.x + other.x; y: self.y + other.y }
+	}
+
+	pub fun Sub(self, other: Vec2) -> Vec2 {
+		Vec2{ x: self.x - other.x; y: self.y - other.y }
+	}
+
+	pub fun Scale(self, factor: F64) -> Vec2 {
+		Vec2{ x: self.x * factor; y: self.y * factor }
+	}
+}
+
+/// Padding or margin insets for all four edges of a rectangle.
+pub struct EdgeInsets {
+	pub top: F64
+	pub right: F64
+	pub bottom: F64
+	pub left: F64
+}
+
+def EdgeInsets {
+	pub fun New(top: F64, right: F64, bottom: F64, left: F64) -> EdgeInsets {
+		EdgeInsets{
+			top: top
+			right: right
+			bottom: bottom
+			left: left
+		}
+	}
+
+	pub fun All(v: F64) -> EdgeInsets {
+		EdgeInsets{
+			top: v
+			right: v
+			bottom: v
+			left: v
+		}
+	}
+
+	pub fun Symmetric(horizontal: F64, vertical: F64) -> EdgeInsets {
+		EdgeInsets{
+			top: vertical
+			right: horizontal
+			bottom: vertical
+			left: horizontal
+		}
+	}
+
+	pub fun Zero() -> EdgeInsets {
+		EdgeInsets{
+			top: 0.0
+			right: 0.0
+			bottom: 0.0
+			left: 0.0
+		}
+	}
+
+	pub fun Horizontal(self) -> F64 {
+		self.left + self.right
+	}
+
+	pub fun Vertical(self) -> F64 {
+		self.top + self.bottom
+	}
+}
+
+/// Axis-aligned 2D rectangle defined by top-left origin `(x, y)` and `(width, height)`.
+pub struct Rect {
+	pub x: F64
+	pub y: F64
+	pub width: F64
+	pub height: F64
+}
+
+def Rect {
+	pub fun New(x: F64, y: F64, width: F64, height: F64) -> Rect {
+		Rect{
+			x: x
+			y: y
+			width: MaxF64(0.0, width)
+			height: MaxF64(0.0, height)
+		}
+	}
+
+	pub fun Zero() -> Rect {
+		Rect{
+			x: 0.0
+			y: 0.0
+			width: 0.0
+			height: 0.0
+		}
+	}
+
+	pub fun Right(self) -> F64 {
+		self.x + self.width
+	}
+
+	pub fun Bottom(self) -> F64 {
+		self.y + self.height
+	}
+
+	pub fun CenterX(self) -> F64 {
+		self.x + self.width * 0.5
+	}
+
+	pub fun CenterY(self) -> F64 {
+		self.y + self.height * 0.5
+	}
+
+	pub fun Center(self) -> Vec2 {
+		Vec2{ x: self.CenterX(); y: self.CenterY() }
+	}
+
+	pub fun IsEmpty(self) -> Bool {
+		self.width <= 0.0 || self.height <= 0.0
+	}
+
+	pub fun ContainsXY(self, px: F64, py: F64) -> Bool {
+		if self.IsEmpty() { return false }
+		px >= self.x && px < self.x + self.width && py >= self.y && py < self.y + self.height
+	}
+
+	pub fun Contains(self, p: Vec2) -> Bool {
+		self.ContainsXY(p.x, p.y)
+	}
+
+	/// Returns the intersection rectangle, or an empty `Rect` if disjoint.
+
+	pub fun Intersect(self, other: Rect) -> Rect {
+		let x0 = MaxF64(self.x, other.x)
+		let y0 = MaxF64(self.y, other.y)
+		let x1 = MinF64(self.Right(), other.Right())
+		let y1 = MinF64(self.Bottom(), other.Bottom())
+		if x1 <= x0 || y1 <= y0 { return Rect.New(x0, y0, 0.0, 0.0) }
+		Rect.New(x0, y0, x1 - x0, y1 - y0)
+	}
+
+	/// Shrinks the rectangle by `insets`, clamping dimensions to `>= 0`.
+
+	pub fun Inset(self, insets: EdgeInsets) -> Rect {
+		let w = MaxF64(0.0, self.width - insets.left - insets.right)
+		let h = MaxF64(0.0, self.height - insets.top - insets.bottom)
+		Rect.New(self.x + insets.left, self.y + insets.top, w, h)
+	}
+
+	/// Expands all sides outward by `amount` (negative shrinks).
+
+	pub fun Expand(self, amount: F64) -> Rect {
+		let w = MaxF64(0.0, self.width + amount * 2.0)
+		let h = MaxF64(0.0, self.height + amount * 2.0)
+		Rect.New(self.x - amount, self.y - amount, w, h)
+	}
+
+	/// Returns a copy translated by `(dx, dy)`.
+
+	pub fun Translate(self, dx: F64, dy: F64) -> Rect {
+		Rect.New(self.x + dx, self.y + dy, self.width, self.height)
+	}
+}
+
+// --- Color (RGBA8 + Alpha Blend + Hex Parsing) ---
+
+fun ParseHexNibble(b: U8) -> I64 {
+	if b >= b'0' && b <= b'9' {
+		(b - b'0') as I64
+	} else if b >= b'a' && b <= b'f' {
+		10 + (b - b'a') as I64
+	} else if b >= b'A' && b <= b'F' {
+		10 + (b - b'A') as I64
+	} else {
+		-1
+	}
+}
+
+fun ParseHexByte(hi: U8, lo: U8) -> I64 {
+	let h = ParseHexNibble(hi)
+	let l = ParseHexNibble(lo)
+	if h < 0 || l < 0 { return -1 }
+	h * 16 + l
+}
+
+/// 8-bit per channel RGBA color (`r, g, b, a` in `0..=255`).
+pub struct Color {
+	pub r: U8
+	pub g: U8
+	pub b: U8
+	pub a: U8
+}
+
+def Color {
+	pub fun Rgba(r: U8, g: U8, b: U8, a: U8) -> Color {
+		Color{
+			r: r
+			g: g
+			b: b
+			a: a
+		}
+	}
+
+	pub fun Rgb(r: U8, g: U8, b: U8) -> Color {
+		Color{
+			r: r
+			g: g
+			b: b
+			a: 255u8
+		}
+	}
+
+	/// Unpacks a `0xRRGGBBAA` 32-bit integer into `Color`.
+
+	pub fun FromU32(packed: U32) -> Color {
+		let r = (packed >> 24u32 & 0xffu32) as U8
+		let g = (packed >> 16u32 & 0xffu32) as U8
+		let b = (packed >> 8u32 & 0xffu32) as U8
+		let a = (packed & 0xffu32) as U8
+		Color{
+			r: r
+			g: g
+			b: b
+			a: a
+		}
+	}
+
+	/// Packs this color into `0xRRGGBBAA`.
+
+	pub fun ToU32(self) -> U32 {
+		let r = self.r as U32
+		let g = self.g as U32
+		let b = self.b as U32
+		let a = self.a as U32
+		r << 24u32 | g << 16u32 | b << 8u32 | a
+	}
+
+	/// Returns a copy with alpha replaced by `a`.
+
+	pub fun WithAlpha(self, a: U8) -> Color {
+		Color{
+			r: self.r
+			g: self.g
+			b: self.b
+			a: a
+		}
+	}
+
+	pub fun Transparent() -> Color {
+		Color.Rgba(0u8, 0u8, 0u8, 0u8)
+	}
+
+	pub fun Black() -> Color {
+		Color.Rgb(0u8, 0u8, 0u8)
+	}
+
+	pub fun White() -> Color {
+		Color.Rgb(255u8, 255u8, 255u8)
+	}
+
+	pub fun Red() -> Color {
+		Color.Rgb(239u8, 68u8, 68u8)
+	}
+
+	pub fun Green() -> Color {
+		Color.Rgb(34u8, 197u8, 94u8)
+	}
+
+	pub fun Blue() -> Color {
+		Color.Rgb(59u8, 130u8, 246u8)
+	}
+
+	pub fun Yellow() -> Color {
+		Color.Rgb(234u8, 179u8, 8u8)
+	}
+
+	pub fun Cyan() -> Color {
+		Color.Rgb(6u8, 182u8, 212u8)
+	}
+
+	pub fun Gray() -> Color {
+		Color.Rgb(148u8, 163u8, 184u8)
+	}
+
+	/// Parses CSS hex strings: `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` (with or without leading `#`).
+
+	pub fun ParseHex(hex: String) -> ?Color {
+		let n = hex.Len()
+		if n == 0 { return .None }
+		let start = if hex.ByteAt(0) == b'#' { 1 } else { 0 }
+		let len = n - start
+		if len == 3 || len == 4 {
+			let r0 = ParseHexNibble(hex.ByteAt(start))
+			let g0 = ParseHexNibble(hex.ByteAt(start + 1))
+			let b0 = ParseHexNibble(hex.ByteAt(start + 2))
+			if r0 < 0 || g0 < 0 || b0 < 0 { return .None }
+			let a0 = if len == 4 { ParseHexNibble(hex.ByteAt(start + 3)) } else { 15 }
+			if a0 < 0 { return .None }
+			return .Some(Color.Rgba((r0 * 17) as U8, (g0 * 17) as U8, (b0 * 17) as U8, (a0 * 17) as U8))
+		}
+		if len == 6 || len == 8 {
+			let r = ParseHexByte(hex.ByteAt(start), hex.ByteAt(start + 1))
+			let g = ParseHexByte(hex.ByteAt(start + 2), hex.ByteAt(start + 3))
+			let b = ParseHexByte(hex.ByteAt(start + 4), hex.ByteAt(start + 5))
+			if r < 0 || g < 0 || b < 0 { return .None }
+			let a = if len == 8 { ParseHexByte(hex.ByteAt(start + 6), hex.ByteAt(start + 7)) } else { 255 }
+			if a < 0 { return .None }
+			return .Some(Color.Rgba(r as U8, g as U8, b as U8, a as U8))
+		}
+		.None
+	}
+
+	/// Straight-alpha Porter-Duff `src` over `dst` blend.
+
+	pub fun AlphaBlend(dst: Color, src: Color) -> Color {
+		let sa = src.a as I64
+		if sa <= 0 { return dst }
+		if sa >= 255 { return src }
+		let da = dst.a as I64
+		if da <= 0 { return src }
+		let sr = src.r as I64
+		let sg = src.g as I64
+		let sb = src.b as I64
+		let dr = dst.r as I64
+		let dg = dst.g as I64
+		let db = dst.b as I64
+		let invSa = 255 - sa
+		if da >= 255 {
+			let r = (sr * sa + dr * invSa + 127) / 255
+			let g = (sg * sa + dg * invSa + 127) / 255
+			let b = (sb * sa + db * invSa + 127) / 255
+			return Color.Rgba(ClampI64(r, 0, 255) as U8, ClampI64(g, 0, 255) as U8, ClampI64(b, 0, 255) as U8, 255u8)
+		}
+		let outA255 = sa * 255 + da * invSa
+		if outA255 <= 0 { return Color.Transparent() }
+		let half = outA255 >> 1
+		let r = (sr * sa * 255 + dr * da * invSa + half) / outA255
+		let g = (sg * sa * 255 + dg * da * invSa + half) / outA255
+		let b = (sb * sa * 255 + db * da * invSa + half) / outA255
+		let a = (outA255 + 127) / 255
+		Color.Rgba(ClampI64(r, 0, 255) as U8, ClampI64(g, 0, 255) as U8, ClampI64(b, 0, 255) as U8, ClampI64(a, 0, 255) as U8)
+	}
+
+	/// Blends `self` (foreground) over `dst` (background).
+
+	pub fun BlendOver(self, dst: Color) -> Color {
+		Color.AlphaBlend(dst, self)
+	}
+
+	/// Linearly interpolates between `a` and `b` with factor `t` clamped to `[0.0, 1.0]`.
+
+	pub fun Lerp(a: Color, b: Color, t: F64) -> Color {
+		let f = ClampF64(t, 0.0, 1.0)
+		let inv = 1.0 - f
+		let r = RoundToI64(a.r as F64 * inv + b.r as F64 * f)
+		let g = RoundToI64(a.g as F64 * inv + b.g as F64 * f)
+		let bl = RoundToI64(a.b as F64 * inv + b.b as F64 * f)
+		let al = RoundToI64(a.a as F64 * inv + b.a as F64 * f)
+		Color.Rgba(ClampI64(r, 0, 255) as U8, ClampI64(g, 0, 255) as U8, ClampI64(bl, 0, 255) as U8, ClampI64(al, 0, 255) as U8)
+	}
+}
+
+// --- Theme ---
+
+/// Customizable UI palette and layout metrics for immediate-mode widgets.
+pub struct Theme {
+	pub background: Color
+	pub surface: Color
+	pub surfaceAlt: Color
+	pub panelHeader: Color
+	pub border: Color
+	pub borderFocused: Color
+	pub text: Color
+	pub textMuted: Color
+	pub accent: Color
+	pub accentHover: Color
+	pub accentActive: Color
+	pub accentText: Color
+	pub controlBg: Color
+	pub controlHover: Color
+	pub controlActive: Color
+	pub inputBg: Color
+	pub selectionBg: Color
+	pub success: Color
+	pub warning: Color
+	pub danger: Color
+	pub spacing: F64
+	pub padding: F64
+	pub cornerRadius: F64
+	pub borderWidth: F64
+	pub fontScale: I64
+	pub itemHeight: F64
+	pub scrollbarWidth: F64
+}
+
+def Theme {
+	/// High-contrast modern dark theme.
+	pub fun Dark() -> Theme {
+		Theme{
+			background: Color.Rgb(15u8, 23u8, 42u8)
+			surface: Color.Rgb(30u8, 41u8, 59u8)
+			surfaceAlt: Color.Rgb(38u8, 52u8, 73u8)
+			panelHeader: Color.Rgb(51u8, 65u8, 85u8)
+			border: Color.Rgb(71u8, 85u8, 105u8)
+			borderFocused: Color.Rgb(56u8, 189u8, 248u8)
+			text: Color.Rgb(241u8, 245u8, 249u8)
+			textMuted: Color.Rgb(148u8, 163u8, 184u8)
+			accent: Color.Rgb(59u8, 130u8, 246u8)
+			accentHover: Color.Rgb(96u8, 165u8, 250u8)
+			accentActive: Color.Rgb(37u8, 99u8, 235u8)
+			accentText: Color.Rgb(255u8, 255u8, 255u8)
+			controlBg: Color.Rgb(51u8, 65u8, 85u8)
+			controlHover: Color.Rgb(71u8, 85u8, 105u8)
+			controlActive: Color.Rgb(30u8, 41u8, 59u8)
+			inputBg: Color.Rgb(15u8, 23u8, 42u8)
+			selectionBg: Color.Rgba(59u8, 130u8, 246u8, 120u8)
+			success: Color.Rgb(34u8, 197u8, 94u8)
+			warning: Color.Rgb(234u8, 179u8, 8u8)
+			danger: Color.Rgb(239u8, 68u8, 68u8)
+			spacing: 8.0
+			padding: 10.0
+			cornerRadius: 4.0
+			borderWidth: 1.0
+			fontScale: 1
+			itemHeight: 26.0
+			scrollbarWidth: 8.0
+		}
+	}
+
+	/// Crisp daylight light theme.
+
+	pub fun Light() -> Theme {
+		Theme{
+			background: Color.Rgb(248u8, 250u8, 252u8)
+			surface: Color.Rgb(255u8, 255u8, 255u8)
+			surfaceAlt: Color.Rgb(241u8, 245u8, 249u8)
+			panelHeader: Color.Rgb(226u8, 232u8, 240u8)
+			border: Color.Rgb(203u8, 213u8, 225u8)
+			borderFocused: Color.Rgb(37u8, 99u8, 235u8)
+			text: Color.Rgb(15u8, 23u8, 42u8)
+			textMuted: Color.Rgb(100u8, 116u8, 139u8)
+			accent: Color.Rgb(37u8, 99u8, 235u8)
+			accentHover: Color.Rgb(59u8, 130u8, 246u8)
+			accentActive: Color.Rgb(29u8, 78u8, 216u8)
+			accentText: Color.Rgb(255u8, 255u8, 255u8)
+			controlBg: Color.Rgb(226u8, 232u8, 240u8)
+			controlHover: Color.Rgb(203u8, 213u8, 225u8)
+			controlActive: Color.Rgb(148u8, 163u8, 184u8)
+			inputBg: Color.Rgb(255u8, 255u8, 255u8)
+			selectionBg: Color.Rgba(37u8, 99u8, 235u8, 90u8)
+			success: Color.Rgb(22u8, 163u8, 74u8)
+			warning: Color.Rgb(202u8, 138u8, 4u8)
+			danger: Color.Rgb(220u8, 38u8, 38u8)
+			spacing: 8.0
+			padding: 10.0
+			cornerRadius: 4.0
+			borderWidth: 1.0
+			fontScale: 1
+			itemHeight: 26.0
+			scrollbarWidth: 8.0
+		}
+	}
+
+	/// Returns a copy of this theme with a customized accent color and derived hover/active shades.
+
+	pub fun WithAccent(self, accent: Color) -> Theme {
+		var t = self
+		t.accent = accent
+		t.accentHover = Color.Lerp(accent, Color.White(), 0.2)
+		t.accentActive = Color.Lerp(accent, Color.Black(), 0.2)
+		t.borderFocused = accent
+		t
+	}
+
+	/// Returns a copy with customized spacing (`>= 0`).
+
+	pub fun WithSpacing(self, spacing: F64) -> Theme {
+		var t = self
+		t.spacing = MaxF64(0.0, spacing)
+		t
+	}
+
+	/// Returns a copy with customized container padding (`>= 0`).
+
+	pub fun WithPadding(self, padding: F64) -> Theme {
+		var t = self
+		t.padding = MaxF64(0.0, padding)
+		t
+	}
+
+	/// Returns a copy with customized corner radius (`>= 0`).
+
+	pub fun WithCornerRadius(self, radius: F64) -> Theme {
+		var t = self
+		t.cornerRadius = MaxF64(0.0, radius)
+		t
+	}
+
+	/// Returns a copy with integer font scale (`>= 1`).
+
+	pub fun WithFontScale(self, scale: I64) -> Theme {
+		var t = self
+		t.fontScale = MaxI64(1, scale)
+		t
+	}
+
+	/// Scaled single-line glyph height in logical pixels (7 * fontScale).
+
+	pub fun TextHeight(self) -> F64 {
+		let s = MaxI64(1, self.fontScale)
+		(7 * s) as F64
+	}
+
+	/// Scaled line advance in logical pixels (8 * fontScale).
+
+	pub fun LineHeight(self) -> F64 {
+		let s = MaxI64(1, self.fontScale)
+		(8 * s) as F64
+	}
+
+	/// Scaled monospace character horizontal advance in logical pixels (6 * fontScale).
+
+	pub fun CharAdvance(self) -> F64 {
+		let s = MaxI64(1, self.fontScale)
+		(6 * s) as F64
+	}
+}

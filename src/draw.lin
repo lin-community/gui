@@ -1,0 +1,766 @@
+//! Renderer-agnostic `DrawList` / `DrawCmd` command stream, built-in 5x7 ASCII bitmap font,
+//! and pure-Lin RGBA8888 `SoftwareSurface` rasterizer with scissor clipping, alpha blending,
+//! and Netpbm PPM (`P3` / `P6`) export.
+
+pub const FONT_5X7_WIDTH: I64 = 5
+pub const FONT_5X7_HEIGHT: I64 = 7
+pub const FONT_5X7_ADVANCE_X: I64 = 6
+pub const FONT_5X7_ADVANCE_Y: I64 = 8
+
+// --- Renderer-Agnostic Draw Commands ---
+
+/// Backend-agnostic 2D drawing primitive emitted by `UiContext` widgets.
+pub enum DrawCmd {
+	FillRect {
+		rect: Rect
+		color: Color
+	}
+	StrokeRect {
+		rect: Rect
+		color: Color
+		thickness: F64
+	}
+	FillRoundedRect {
+		rect: Rect
+		radius: F64
+		color: Color
+	}
+	Line {
+		start: Vec2
+		end: Vec2
+		color: Color
+		thickness: F64
+	}
+	Text {
+		pos: Vec2
+		text: String
+		color: Color
+		scale: I64
+	}
+	PushClip {
+		rect: Rect
+	}
+	PopClip
+}
+
+/// Recorded sequence of `DrawCmd` primitives with balanced nested scissor clip tracking.
+pub struct DrawList {
+	commands: List[DrawCmd]
+	clipStack: List[Rect]
+}
+
+def DrawList {
+	pub fun New() -> DrawList {
+		DrawList{ commands: []; clipStack: [] }
+	}
+
+	pub fun Clear(var self) {
+		self.commands = []
+		self.clipStack = []
+	}
+
+	pub fun Len(self) -> I64 {
+		self.commands.Len()
+	}
+
+	pub fun Commands(self) -> List[DrawCmd] {
+		self.commands
+	}
+
+	pub fun Get(self, index: I64) -> ?DrawCmd {
+		if index < 0 || index >= self.commands.Len() { return .None }
+		.Some(self.commands[index])
+	}
+
+	pub fun ClipDepth(self) -> I64 {
+		self.clipStack.Len()
+	}
+
+	pub fun CurrentClip(self) -> ?Rect {
+		let n = self.clipStack.Len()
+		if n == 0 { return .None }
+		.Some(self.clipStack[n - 1])
+	}
+
+	pub fun FillRect(var self, rect: Rect, color: Color) {
+		if rect.IsEmpty() || color.a == 0u8 { return }
+		self.commands.Push(DrawCmd.FillRect{ rect: rect; color: color })
+	}
+
+	pub fun StrokeRect(var self, rect: Rect, color: Color, thickness: F64) {
+		if rect.IsEmpty() || color.a == 0u8 || thickness <= 0.0 { return }
+		self.commands.Push(DrawCmd.StrokeRect{ rect: rect; color: color; thickness: thickness })
+	}
+
+	pub fun FillRoundedRect(var self, rect: Rect, radius: F64, color: Color) {
+		if rect.IsEmpty() || color.a == 0u8 { return }
+		let r = MaxF64(0.0, radius)
+		if r <= 0.0 {
+			self.commands.Push(DrawCmd.FillRect{ rect: rect; color: color })
+		} else {
+			self.commands.Push(DrawCmd.FillRoundedRect{ rect: rect; radius: r; color: color })
+		}
+	}
+
+	pub fun Line(var self, start: Vec2, end: Vec2, color: Color, thickness: F64) {
+		if color.a == 0u8 || thickness <= 0.0 { return }
+		self.commands.Push(DrawCmd.Line{
+			start: start
+			end: end
+			color: color
+			thickness: thickness
+		})
+	}
+
+	pub fun Text(var self, pos: Vec2, text: String, color: Color, scale: I64) {
+		if text.Len() == 0 || color.a == 0u8 || scale <= 0 { return }
+		self.commands.Push(DrawCmd.Text{
+			pos: pos
+			text: text
+			color: color
+			scale: scale
+		})
+	}
+
+	/// Pushes a scissor clip rectangle intersected with any active parent clip.
+
+	pub fun PushClip(var self, rect: Rect) {
+		let effective = match self.CurrentClip() {
+			.Some(cur) => cur.Intersect(rect)
+			.None => rect
+		}
+		self.clipStack.Push(effective)
+		self.commands.Push(DrawCmd.PushClip{ rect: effective })
+	}
+
+	/// Pops the innermost scissor clip rectangle.
+
+	pub fun PopClip(var self) {
+		if self.clipStack.Len() > 0 {
+			_ = self.clipStack.Pop()
+		}
+		self.commands.Push(DrawCmd.PopClip)
+	}
+}
+
+// --- Built-In 5x7 ASCII Bitmap Font ---
+
+/// Packed 5x7 glyph bitmap for printable ASCII (`0x20..=0x7E`).
+/// Each row `0..7` (top to bottom) occupies 8 bits (`(6 - row) * 8`), bits `4..0` = columns `0..5` (MSB left).
+pub fun Font5x7Glyph(ch: U8) -> U64 {
+	let c = if ch >= 0x20u8 && ch <= 0x7eu8 { ch } else { b'?' }
+	match c {
+		b' ' => 0x00_00_00_00_00_00_00u64
+		b'!' => 0x04_04_04_04_04_00_04u64
+		b'"' => 0x0a_0a_0a_00_00_00_00u64
+		b'#' => 0x0a_0a_1f_0a_1f_0a_0au64
+		b'$' => 0x04_0f_14_0e_05_1e_04u64
+		b'%' => 0x18_19_02_04_08_13_03u64
+		b'&' => 0x0c_12_14_08_15_12_0du64
+		b'\'' => 0x04_04_08_00_00_00_00u64
+		b'(' => 0x02_04_08_08_08_04_02u64
+		b')' => 0x08_04_02_02_02_04_08u64
+		b'*' => 0x00_04_15_0e_15_04_00u64
+		b'+' => 0x00_04_04_1f_04_04_00u64
+		b',' => 0x00_00_00_00_06_04_08u64
+		b'-' => 0x00_00_00_1f_00_00_00u64
+		b'.' => 0x00_00_00_00_00_06_06u64
+		b'/' => 0x01_02_02_04_08_08_10u64
+		b'0' => 0x0e_11_13_15_19_11_0eu64
+		b'1' => 0x04_0c_04_04_04_04_0eu64
+		b'2' => 0x0e_11_01_06_08_10_1fu64
+		b'3' => 0x1f_02_04_06_01_11_0eu64
+		b'4' => 0x02_06_0a_12_1f_02_02u64
+		b'5' => 0x1f_10_1e_01_01_11_0eu64
+		b'6' => 0x06_08_10_1e_11_11_0eu64
+		b'7' => 0x1f_01_02_04_08_08_08u64
+		b'8' => 0x0e_11_11_0e_11_11_0eu64
+		b'9' => 0x0e_11_11_0f_01_02_0cu64
+		b':' => 0x00_06_06_00_06_06_00u64
+		b';' => 0x00_06_06_00_06_04_08u64
+		b'<' => 0x02_04_08_10_08_04_02u64
+		b'=' => 0x00_00_1f_00_1f_00_00u64
+		b'>' => 0x08_04_02_01_02_04_08u64
+		b'?' => 0x0e_11_01_02_04_00_04u64
+		b'@' => 0x0e_11_17_15_17_10_0eu64
+		b'A' => 0x0e_11_11_1f_11_11_11u64
+		b'B' => 0x1e_11_11_1e_11_11_1eu64
+		b'C' => 0x0e_11_10_10_10_11_0eu64
+		b'D' => 0x1c_12_11_11_11_12_1cu64
+		b'E' => 0x1f_10_10_1e_10_10_1fu64
+		b'F' => 0x1f_10_10_1e_10_10_10u64
+		b'G' => 0x0e_11_10_17_11_11_0fu64
+		b'H' => 0x11_11_11_1f_11_11_11u64
+		b'I' => 0x0e_04_04_04_04_04_0eu64
+		b'J' => 0x07_02_02_02_02_12_0cu64
+		b'K' => 0x11_12_14_18_14_12_11u64
+		b'L' => 0x10_10_10_10_10_10_1fu64
+		b'M' => 0x11_1b_15_15_11_11_11u64
+		b'N' => 0x11_19_15_13_11_11_11u64
+		b'O' => 0x0e_11_11_11_11_11_0eu64
+		b'P' => 0x1e_11_11_1e_10_10_10u64
+		b'Q' => 0x0e_11_11_11_15_12_0du64
+		b'R' => 0x1e_11_11_1e_14_12_11u64
+		b'S' => 0x0f_10_10_0e_01_01_1eu64
+		b'T' => 0x1f_04_04_04_04_04_04u64
+		b'U' => 0x11_11_11_11_11_11_0eu64
+		b'V' => 0x11_11_11_11_11_0a_04u64
+		b'W' => 0x11_11_11_15_15_1b_11u64
+		b'X' => 0x11_11_0a_04_0a_11_11u64
+		b'Y' => 0x11_11_0a_04_04_04_04u64
+		b'Z' => 0x1f_01_02_04_08_10_1fu64
+		b'[' => 0x0e_08_08_08_08_08_0eu64
+		b'\\' => 0x10_08_08_04_02_02_01u64
+		b']' => 0x0e_02_02_02_02_02_0eu64
+		b'^' => 0x04_0a_11_00_00_00_00u64
+		b'_' => 0x00_00_00_00_00_00_1fu64
+		b'`' => 0x08_04_02_00_00_00_00u64
+		b'a' => 0x00_00_0e_01_0f_11_0fu64
+		b'b' => 0x10_10_1e_11_11_11_1eu64
+		b'c' => 0x00_00_0e_11_10_11_0eu64
+		b'd' => 0x01_01_0f_11_11_11_0fu64
+		b'e' => 0x00_00_0e_11_1f_10_0eu64
+		b'f' => 0x06_09_08_1c_08_08_08u64
+		b'g' => 0x00_00_0f_11_0f_01_0eu64
+		b'h' => 0x10_10_1e_11_11_11_11u64
+		b'i' => 0x04_00_0c_04_04_04_0eu64
+		b'j' => 0x02_00_06_02_02_12_0cu64
+		b'k' => 0x10_10_12_14_18_14_12u64
+		b'l' => 0x0c_04_04_04_04_04_0eu64
+		b'm' => 0x00_00_1a_15_15_11_11u64
+		b'n' => 0x00_00_1e_11_11_11_11u64
+		b'o' => 0x00_00_0e_11_11_11_0eu64
+		b'p' => 0x00_00_1e_11_1e_10_10u64
+		b'q' => 0x00_00_0f_11_0f_01_01u64
+		b'r' => 0x00_00_16_19_10_10_10u64
+		b's' => 0x00_00_0f_10_0e_01_1eu64
+		b't' => 0x08_08_1c_08_08_09_06u64
+		b'u' => 0x00_00_11_11_11_13_0du64
+		b'v' => 0x00_00_11_11_11_0a_04u64
+		b'w' => 0x00_00_11_11_15_15_0au64
+		b'x' => 0x00_00_11_0a_04_0a_11u64
+		b'y' => 0x00_00_11_11_0f_01_0eu64
+		b'z' => 0x00_00_1f_02_04_08_1fu64
+		b'{' => 0x02_04_04_08_04_04_02u64
+		b'|' => 0x04_04_04_04_04_04_04u64
+		b'}' => 0x08_04_04_02_04_04_08u64
+		b'~' => 0x00_00_08_15_02_00_00u64
+		_ => 0x0e_11_01_02_04_00_04u64
+	}
+}
+
+/// Returns `true` if glyph pixel `(col, row)` (`0 <= col < 5`, `0 <= row < 7`) is lit.
+pub fun Font5x7Pixel(ch: U8, col: I64, row: I64) -> Bool {
+	if col < 0 || col >= 5 || row < 0 || row >= 7 { return false }
+	let g = Font5x7Glyph(ch)
+	let shift = ((6 - row) * 8 + (4 - col)) as U64
+	g >> shift & 1u64 != 0u64
+}
+
+/// Measures the pixel width of single- or multi-line `text` at integer `scale >= 1`.
+pub fun MeasureTextWidth(text: String, scale: I64) -> F64 {
+	if scale <= 0 || text.Len() == 0 { return 0.0 }
+	var maxCols = 0
+	var cols = 0
+	var i = 0
+	for i < text.Len() {
+		let b = text.ByteAt(i)
+		if b == b'\n' {
+			if cols > maxCols {
+				maxCols = cols
+			}
+			cols = 0
+		} else if b != b'\r' {
+			cols += 1
+		}
+		i += 1
+	}
+	if cols > maxCols {
+		maxCols = cols
+	}
+	if maxCols == 0 { return 0.0 }
+	((maxCols * FONT_5X7_ADVANCE_X - 1) * scale) as F64
+}
+
+/// Measures the pixel height of single- or multi-line `text` at integer `scale >= 1`.
+pub fun MeasureTextHeight(text: String, scale: I64) -> F64 {
+	if scale <= 0 || text.Len() == 0 { return 0.0 }
+	var lines = 1
+	var i = 0
+	for i < text.Len() {
+		if text.ByteAt(i) == b'\n' {
+			lines += 1
+		}
+		i += 1
+	}
+	((lines - 1) * FONT_5X7_ADVANCE_Y * scale + FONT_5X7_HEIGHT * scale) as F64
+}
+
+/// Measures `(width, height)` of `text` at integer `scale >= 1`.
+pub fun MeasureText(text: String, scale: I64) -> Vec2 {
+	Vec2.New(MeasureTextWidth(text, scale), MeasureTextHeight(text, scale))
+}
+
+// --- Pure-Lin RGBA8888 Software Rasterizer ---
+
+struct IntClip {
+	x0: I64
+	y0: I64
+	x1: I64
+	y1: I64
+}
+
+fun RectToIntClip(r: Rect, width: I64, height: I64) -> IntClip {
+	let x0 = ClampI64(FloorToI64(r.x), 0, width)
+	let y0 = ClampI64(FloorToI64(r.y), 0, height)
+	let x1 = ClampI64(CeilToI64(r.Right()), 0, width)
+	let y1 = ClampI64(CeilToI64(r.Bottom()), 0, height)
+	if x1 <= x0 || y1 <= y0 {
+		return IntClip{
+			x0: 0
+			y0: 0
+			x1: 0
+			y1: 0
+		}
+	}
+	IntClip{
+		x0: x0
+		y0: y0
+		x1: x1
+		y1: y1
+	}
+}
+
+/// Pure-Lin RGBA8888 software framebuffer capable of rasterizing any `DrawList` on
+/// native, WASM, JS, or embedded targets with zero GPU/FFI dependencies.
+pub struct SoftwareSurface {
+	width: I64
+	height: I64
+	pixels: List[U32]
+	clipStack: List[Rect]
+}
+
+def SoftwareSurface {
+	/// Creates a transparent `width x height` RGBA surface.
+	pub fun New(width: I64, height: I64) -> SoftwareSurface {
+		SoftwareSurface.NewFilled(width, height, Color.Transparent())
+	}
+
+	/// Creates a `width x height` RGBA surface initialized to `color`.
+
+	pub fun NewFilled(width: I64, height: I64, color: Color) -> SoftwareSurface {
+		let w = MaxI64(0, width)
+		let h = MaxI64(0, height)
+		let count = w * h
+		let packed = color.ToU32()
+		var pixels: List[U32] = []
+		var i = 0
+		for i < count {
+			pixels.Push(packed)
+			i += 1
+		}
+		SoftwareSurface{
+			width: w
+			height: h
+			pixels: pixels
+			clipStack: []
+		}
+	}
+
+	pub fun Width(self) -> I64 {
+		self.width
+	}
+
+	pub fun Height(self) -> I64 {
+		self.height
+	}
+
+	/// Clears the entire framebuffer (ignoring active clip stack) to `color`.
+
+	pub fun Clear(var self, color: Color) {
+		let packed = color.ToU32()
+		var i = 0
+		for i < self.pixels.Len() {
+			self.pixels[i] = packed
+			i += 1
+		}
+	}
+
+	/// Returns the currently active scissor clip rectangle (or full surface bounds if empty).
+
+	pub fun ActiveClip(self) -> Rect {
+		let n = self.clipStack.Len()
+		if n == 0 { return Rect.New(0.0, 0.0, self.width as F64, self.height as F64) }
+		self.clipStack[n - 1]
+	}
+
+	pub fun PushClip(var self, rect: Rect) {
+		let cur = self.ActiveClip()
+		self.clipStack.Push(cur.Intersect(rect))
+	}
+
+	pub fun PopClip(var self) {
+		if self.clipStack.Len() > 0 {
+			_ = self.clipStack.Pop()
+		}
+	}
+
+	pub fun GetPixelU32(self, x: I64, y: I64) -> U32 {
+		if x < 0 || x >= self.width || y < 0 || y >= self.height { return 0u32 }
+		self.pixels[y * self.width + x]
+	}
+
+	pub fun GetPixel(self, x: I64, y: I64) -> Color {
+		Color.FromU32(self.GetPixelU32(x, y))
+	}
+
+	/// Alpha-blends a single pixel at `(x, y)` respecting the active scissor clip.
+
+	pub fun SetPixel(var self, x: I64, y: I64, color: Color) {
+		if color.a == 0u8 { return }
+		let clip = RectToIntClip(self.ActiveClip(), self.width, self.height)
+		if x < clip.x0 || x >= clip.x1 || y < clip.y0 || y >= clip.y1 { return }
+		self.BlendPixelUnchecked(x, y, color)
+	}
+
+	fun BlendPixelUnchecked(var self, x: I64, y: I64, color: Color) {
+		let idx = y * self.width + x
+		if color.a == 255u8 {
+			self.pixels[idx] = color.ToU32()
+		} else {
+			let dst = Color.FromU32(self.pixels[idx])
+			let out = Color.AlphaBlend(dst, color)
+			self.pixels[idx] = out.ToU32()
+		}
+	}
+
+	/// Fills an axis-aligned rectangle with Porter-Duff alpha blending and scissor clipping.
+
+	pub fun FillRect(var self, rect: Rect, color: Color) {
+		if rect.IsEmpty() || color.a == 0u8 { return }
+		let clipped = self.ActiveClip().Intersect(rect)
+		let c = RectToIntClip(clipped, self.width, self.height)
+		if c.x1 <= c.x0 || c.y1 <= c.y0 { return }
+		let opaque = color.a == 255u8
+		let packed = color.ToU32()
+		var y = c.y0
+		for y < c.y1 {
+			let rowBase = y * self.width
+			var x = c.x0
+			for x < c.x1 {
+				if opaque {
+					self.pixels[rowBase + x] = packed
+				} else {
+					let dst = Color.FromU32(self.pixels[rowBase + x])
+					self.pixels[rowBase + x] = Color.AlphaBlend(dst, color).ToU32()
+				}
+				x += 1
+			}
+			y += 1
+		}
+	}
+
+	/// Strokes the inner perimeter of `rect` with `thickness` pixels without corner double-blending.
+
+	pub fun StrokeRect(var self, rect: Rect, color: Color, thickness: F64) {
+		if rect.IsEmpty() || color.a == 0u8 || thickness <= 0.0 { return }
+		let t = MinF64(thickness, MinF64(rect.width * 0.5, rect.height * 0.5))
+		if t <= 0.0 { return }
+		// Top & bottom edges
+		self.FillRect(Rect.New(rect.x, rect.y, rect.width, t), color)
+		self.FillRect(Rect.New(rect.x, rect.Bottom() - t, rect.width, t), color)
+		// Left & right inner segments (excluding top/bottom overlap)
+		let innerH = MaxF64(0.0, rect.height - t * 2.0)
+		if innerH > 0.0 {
+			self.FillRect(Rect.New(rect.x, rect.y + t, t, innerH), color)
+			self.FillRect(Rect.New(rect.Right() - t, rect.y + t, t, innerH), color)
+		}
+	}
+
+	/// Fills a rounded rectangle with clamped corner radius `radius`.
+
+	pub fun FillRoundedRect(var self, rect: Rect, radius: F64, color: Color) {
+		if rect.IsEmpty() || color.a == 0u8 { return }
+		let maxR = MinF64(rect.width * 0.5, rect.height * 0.5)
+		let r = ClampF64(radius, 0.0, maxR)
+		if r < 1.0 {
+			self.FillRect(rect, color)
+			return
+		}
+		let clipped = self.ActiveClip().Intersect(rect)
+		let c = RectToIntClip(clipped, self.width, self.height)
+		if c.x1 <= c.x0 || c.y1 <= c.y0 { return }
+
+		let leftCenter = rect.x + r
+		let rightCenter = rect.Right() - r
+		let topCenter = rect.y + r
+		let bottomCenter = rect.Bottom() - r
+		let rSq = r * r
+
+		var y = c.y0
+		for y < c.y1 {
+			let py = y as F64 + 0.5
+			var x = c.x0
+			for x < c.x1 {
+				let px = x as F64 + 0.5
+				var inside = true
+				if px < leftCenter && py < topCenter {
+					let dx = leftCenter - px
+					let dy = topCenter - py
+					inside = dx * dx + dy * dy <= rSq
+				} else if px > rightCenter && py < topCenter {
+					let dx = px - rightCenter
+					let dy = topCenter - py
+					inside = dx * dx + dy * dy <= rSq
+				} else if px < leftCenter && py > bottomCenter {
+					let dx = leftCenter - px
+					let dy = py - bottomCenter
+					inside = dx * dx + dy * dy <= rSq
+				} else if px > rightCenter && py > bottomCenter {
+					let dx = px - rightCenter
+					let dy = py - bottomCenter
+					inside = dx * dx + dy * dy <= rSq
+				}
+				if inside {
+					self.BlendPixelUnchecked(x, y, color)
+				}
+				x += 1
+			}
+			y += 1
+		}
+	}
+
+	/// Draws a clipped Bresenham line from `start` to `end` with pixel `thickness`.
+
+	pub fun DrawLine(var self, start: Vec2, end: Vec2, color: Color, thickness: F64) {
+		if color.a == 0u8 || thickness <= 0.0 { return }
+		let clip = RectToIntClip(self.ActiveClip(), self.width, self.height)
+		if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 { return }
+
+		var x0 = RoundToI64(start.x)
+		var y0 = RoundToI64(start.y)
+		let x1 = RoundToI64(end.x)
+		let y1 = RoundToI64(end.y)
+		let dx = AbsI64(x1 - x0)
+		let sx = if x0 < x1 { 1 } else { -1 }
+		let dy = -AbsI64(y1 - y0)
+		let sy = if y0 < y1 { 1 } else { -1 }
+		var err = dx + dy
+		let thick = MaxI64(1, RoundToI64(thickness))
+		let half = thick / 2
+
+		for true {
+			if thick == 1 {
+				if x0 >= clip.x0 && x0 < clip.x1 && y0 >= clip.y0 && y0 < clip.y1 {
+					self.BlendPixelUnchecked(x0, y0, color)
+				}
+			} else {
+				var oy = -half
+				for oy < thick - half {
+					var ox = -half
+					for ox < thick - half {
+						let px = x0 + ox
+						let py = y0 + oy
+						if px >= clip.x0 && px < clip.x1 && py >= clip.y0 && py < clip.y1 {
+							self.BlendPixelUnchecked(px, py, color)
+						}
+						ox += 1
+					}
+					oy += 1
+				}
+			}
+			if x0 == x1 && y0 == y1 { break }
+			let e2 = 2 * err
+			if e2 >= dy {
+				err += dy
+				x0 += sx
+			}
+			if e2 <= dx {
+				err += dx
+				y0 += sy
+			}
+		}
+	}
+
+	/// Draws a single 5x7 ASCII glyph at `(x, y)` with integer `scale >= 1`.
+
+	pub fun DrawChar(var self, x: I64, y: I64, ch: U8, color: Color, scale: I64) {
+		if scale <= 0 || color.a == 0u8 { return }
+		let clip = RectToIntClip(self.ActiveClip(), self.width, self.height)
+		if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 { return }
+		let g = Font5x7Glyph(ch)
+		var row = 0
+		for row < 7 {
+			let rowBits = g >> ((6 - row) * 8) as U64 & 0x1fu64
+			if rowBits != 0u64 {
+				var col = 0
+				for col < 5 {
+					if rowBits >> (4 - col) as U64 & 1u64 != 0u64 {
+						let px0 = x + col * scale
+						let py0 = y + row * scale
+						var sy = 0
+						for sy < scale {
+							let py = py0 + sy
+							if py >= clip.y0 && py < clip.y1 {
+								var sx = 0
+								for sx < scale {
+									let px = px0 + sx
+									if px >= clip.x0 && px < clip.x1 {
+										self.BlendPixelUnchecked(px, py, color)
+									}
+									sx += 1
+								}
+							}
+							sy += 1
+						}
+					}
+					col += 1
+				}
+			}
+			row += 1
+		}
+	}
+
+	/// Draws single- or multi-line ASCII text using the built-in 5x7 bitmap font.
+
+	pub fun DrawText(var self, pos: Vec2, text: String, color: Color, scale: I64) {
+		if scale <= 0 || text.Len() == 0 || color.a == 0u8 { return }
+		let startX = RoundToI64(pos.x)
+		var curX = startX
+		var curY = RoundToI64(pos.y)
+		let advX = FONT_5X7_ADVANCE_X * scale
+		let advY = FONT_5X7_ADVANCE_Y * scale
+		var i = 0
+		for i < text.Len() {
+			let b = text.ByteAt(i)
+			if b == b'\n' {
+				curX = startX
+				curY += advY
+			} else if b != b'\r' {
+				self.DrawChar(curX, curY, b, color, scale)
+				curX += advX
+			}
+			i += 1
+		}
+	}
+
+	/// Executes all commands from `drawList` onto this software surface.
+
+	pub fun Render(var self, drawList: DrawList) {
+		let cmds = drawList.Commands()
+		var i = 0
+		for i < cmds.Len() {
+			match cmds[i] {
+				.FillRect{ rect; color } => {
+					self.FillRect(rect, color)
+				}
+				.StrokeRect{ rect; color; thickness } => {
+					self.StrokeRect(rect, color, thickness)
+				}
+				.FillRoundedRect{ rect; radius; color } => {
+					self.FillRoundedRect(rect, radius, color)
+				}
+				.Line{ start; end; color; thickness } => {
+					self.DrawLine(start, end, color, thickness)
+				}
+				.Text{ pos; text; color; scale } => {
+					self.DrawText(pos, text, color, scale)
+				}
+				.PushClip{ rect } => {
+					self.PushClip(rect)
+				}
+				.PopClip => {
+					self.PopClip()
+				}
+			}
+			i += 1
+		}
+	}
+
+	/// Counts pixels in the entire surface that do not equal `bg`.
+
+	pub fun CountNonBackgroundPixels(self, bg: Color) -> I64 {
+		let bgPacked = bg.ToU32()
+		var count = 0
+		var i = 0
+		for i < self.pixels.Len() {
+			if self.pixels[i] != bgPacked {
+				count += 1
+			}
+			i += 1
+		}
+		count
+	}
+
+	/// Counts pixels inside `rect` that do not equal `bg`.
+
+	pub fun CountNonBackgroundInRect(self, rect: Rect, bg: Color) -> I64 {
+		let c = RectToIntClip(rect, self.width, self.height)
+		let bgPacked = bg.ToU32()
+		var count = 0
+		var y = c.y0
+		for y < c.y1 {
+			let rowBase = y * self.width
+			var x = c.x0
+			for x < c.x1 {
+				if self.pixels[rowBase + x] != bgPacked {
+					count += 1
+				}
+				x += 1
+			}
+			y += 1
+		}
+		count
+	}
+
+	/// Exports the RGB channels to Netpbm ASCII PPM (`P3`) format.
+
+	pub fun ToPpmP3(self) -> String {
+		let sb = StringBuilder.New()
+		sb.Append("P3\n")
+		sb.Append(I64ToString(self.width))
+		sb.Append(" ")
+		sb.Append(I64ToString(self.height))
+		sb.Append("\n255\n")
+		var y = 0
+		for y < self.height {
+			var x = 0
+			for x < self.width {
+				let c = self.GetPixel(x, y)
+				if x > 0 {
+					sb.Append(" ")
+				}
+				sb.Append(I64ToString(c.r as I64))
+				sb.Append(" ")
+				sb.Append(I64ToString(c.g as I64))
+				sb.Append(" ")
+				sb.Append(I64ToString(c.b as I64))
+				x += 1
+			}
+			sb.Append("\n")
+			y += 1
+		}
+		sb.Build()
+	}
+
+	/// Exports the RGB channels to Netpbm binary PPM (`P6`) raw bytes.
+
+	pub fun ToPpmP6(self) -> List[U8] {
+		let header = "P6\n" + I64ToString(self.width) + " " + I64ToString(self.height) + "\n255\n"
+		var out: List[U8] = []
+		var i = 0
+		for i < header.Len() {
+			out.Push(header.ByteAt(i))
+			i += 1
+		}
+		var p = 0
+		for p < self.pixels.Len() {
+			let c = Color.FromU32(self.pixels[p])
+			out.Push(c.r)
+			out.Push(c.g)
+			out.Push(c.b)
+			p += 1
+		}
+		out
+	}
+}
