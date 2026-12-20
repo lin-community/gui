@@ -82,7 +82,20 @@ def DrawList {
 		self.commands.Len()
 	}
 
+	/// Returns an independent snapshot of the recorded commands. Mutating the returned
+	/// list does not affect this draw list; subsequent appends are not visible in it.
 	pub fun Commands(self) -> List[DrawCmd] {
+		let out: List[DrawCmd] = []
+		var i = 0
+		for i < self.commands.Len() {
+			out.Push(self.commands[i])
+			i += 1
+		}
+		out
+	}
+
+	/// Internal non-copying view used by package rasterizers on immutable draw lists.
+	fun CommandsView(self) -> List[DrawCmd] {
 		self.commands
 	}
 
@@ -746,7 +759,7 @@ def SoftwareSurface {
 	/// Executes all commands from `drawList` onto this software surface.
 
 	pub fun Render(var self, drawList: DrawList) {
-		let cmds = drawList.Commands()
+		let cmds = drawList.CommandsView()
 		var i = 0
 		for i < cmds.Len() {
 			match cmds[i] {
