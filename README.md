@@ -13,8 +13,9 @@ Pure-Lin, zero-dependency, renderer-agnostic immediate-mode cross-platform GUI l
 - **Nested Layout Engine (`src/layout.lin`)**:
   - `LayoutDir` (`Vertical`, `Horizontal`), `Align` (`Start`, `Center`, `End`, `Stretch`), `SizeSpec` (`Fixed`, `Flex`, `Auto`).
   - `SolveFlexSizes` 1D solver and nested `LayoutStack` supporting `VStack`, `HStack`, `Padding`, `Spacer`, `Grid`, `FlexHStack`, `FlexVStack`, and clipped `Scroll` viewports.
+  - Dirty layout cache: unchanged frames replay cached layout operations, automatically invalidating on viewport/size, theme layout-metric, and measured text changes (`InvalidateCache`, `CacheHits`, `CacheMisses`, `CacheInvalidations`).
 - **Renderer-Agnostic `DrawList` & Software Rasterizer (`src/draw.lin`)**:
-  - `DrawCmd`: `FillRect`, `StrokeRect`, `FillRoundedRect`, `Line`, `Text`, `PushClip`, `PopClip`.
+  - `DrawCmd`: `FillRect`, `StrokeRect`, `FillRoundedRect`, `Line`, `Text`, `PushClip`, `PopClip`; `Commands()` returns a defensive snapshot and `Clone()` deep-copies a draw list.
   - Built-in crisp 5x7 printable ASCII bitmap font (`Font5x7Glyph`, `MeasureText`).
   - Pure-Lin RGBA8888 `SoftwareSurface` with scissor clip stack, alpha blending, and Netpbm PPM (`P3` / `P6`) export.
 - **Immediate-Mode Context & Full Widget Suite (`src/context.lin`, `src/widgets.lin`)**:
@@ -26,7 +27,7 @@ Pure-Lin, zero-dependency, renderer-agnostic immediate-mode cross-platform GUI l
 
 ```toml
 [dependencies]
-"lin-community/gui" = "0.1.0"
+"lin-community/gui" = "0.1.1"
 ```
 
 ```bash
