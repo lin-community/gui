@@ -206,6 +206,10 @@ pub fun HashWidgetId(seed: U64, label: String) -> U64 {
 	}
 }
 
+fun LayoutRelevantThemeEqual(a: Theme, b: Theme) -> Bool {
+	a.spacing == b.spacing && a.padding == b.padding && a.fontScale == b.fontScale && a.itemHeight == b.itemHeight && a.scrollbarWidth == b.scrollbarWidth
+}
+
 // --- Internal Container Tracking ---
 
 struct ActiveScrollInfo {
@@ -337,6 +341,9 @@ def UiContext {
 	/// Begins a new UI frame with an explicit `theme`, updating context state without shared mutable globals.
 
 	pub fun BeginFrameWithTheme(self, input: GuiInput, theme: Theme) {
+		if !LayoutRelevantThemeEqual(self.state.theme, theme) {
+			self.state.layout.InvalidateCache()
+		}
 		self.state.theme = theme
 		self.BeginFrame(input)
 	}
@@ -376,6 +383,10 @@ def UiContext {
 	}
 
 	pub fun SetViewport(self, width: F64, height: F64) {
+		let cur = self.state.viewport
+		if cur.width != width || cur.height != height {
+			self.state.layout.InvalidateCache()
+		}
 		self.state.viewport = Rect.New(0.0, 0.0, width, height)
 	}
 
@@ -384,6 +395,9 @@ def UiContext {
 	}
 
 	pub fun SetTheme(self, theme: Theme) {
+		if !LayoutRelevantThemeEqual(self.state.theme, theme) {
+			self.state.layout.InvalidateCache()
+		}
 		self.state.theme = theme
 	}
 
@@ -548,5 +562,35 @@ def UiContext {
 
 	pub fun AvailableHeight(self) -> F64 {
 		self.state.layout.AvailableHeight()
+	}
+
+	/// Marks cached layout results dirty so the next frame recomputes them.
+
+	pub fun InvalidateLayout(self) {
+		self.state.layout.InvalidateCache()
+	}
+
+	/// Returns `true` if a layout cache invalidation is pending.
+
+	pub fun IsLayoutCacheDirty(self) -> Bool {
+		self.state.layout.IsCacheDirty()
+	}
+
+	/// Number of layout operations replayed from cache in the most recent frame.
+
+	pub fun LayoutCacheHits(self) -> I64 {
+		self.state.layout.CacheHits()
+	}
+
+	/// Number of layout operations recomputed in the most recent frame.
+
+	pub fun LayoutCacheMisses(self) -> I64 {
+		self.state.layout.CacheMisses()
+	}
+
+	/// Number of layout cache invalidations in the most recent frame.
+
+	pub fun LayoutCacheInvalidations(self) -> I64 {
+		self.state.layout.CacheInvalidations()
 	}
 }
