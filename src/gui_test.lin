@@ -951,6 +951,59 @@ fun TestLayoutCacheReplayStandaloneAndStructureChange(t: ^testing.Test) {
 }
 
 @Test
+fun TestLayoutCacheFlexSpecsAndMidFrameInvalidation(t: ^testing.Test) {
+	let root = Rect.New(0.0, 0.0, 200.0, 120.0)
+	var ls = LayoutStack.New(root)
+	let specs: List[SizeSpec] = [.Fixed(60.0), .Flex(1.0)]
+
+	ls.Reset(root)
+	ls.BeginVStack(4.0, .Stretch)
+	ls.BeginFlexHStack(specs, 0.0, .Stretch, 24.0)
+	let a1 = ls.AllocateRect(0.0, 20.0)
+	_ = ls.AllocateRect(0.0, 20.0)
+	_ = ls.End()
+	_ = ls.End()
+	t.Assert(ApproxEq(a1.width, 60.0, 0.001), "initial flex spec width")
+	t.Assert(ls.CacheMisses() > 0 && ls.CacheHits() == 0, "initial flex layout misses")
+
+	// Caller-side mutation of the specs list must not corrupt cached entries.
+	specs[0] = .Fixed(90.0)
+	ls.Reset(root)
+	ls.BeginVStack(4.0, .Stretch)
+	ls.BeginFlexHStack(specs, 0.0, .Stretch, 24.0)
+	let a2 = ls.AllocateRect(0.0, 20.0)
+	_ = ls.AllocateRect(0.0, 20.0)
+	_ = ls.End()
+	_ = ls.End()
+	t.Assert(ApproxEq(a2.width, 90.0, 0.001), "changed specs recompute flex width")
+	t.Assert(ls.CacheInvalidations() >= 1, "changed specs invalidate cache")
+
+	// Invalidate after one replayed hit mid-frame: prefix hits must carry into rebuild.
+	ls.Reset(root)
+	ls.BeginVStack(4.0, .Stretch)
+	ls.InvalidateCache()
+	ls.BeginFlexHStack(specs, 0.0, .Stretch, 24.0)
+	let a3 = ls.AllocateRect(0.0, 20.0)
+	_ = ls.AllocateRect(0.0, 20.0)
+	_ = ls.End()
+	_ = ls.End()
+	t.Assert(ApproxEq(a3.width, 90.0, 0.001), "mid-frame invalidation keeps layout stable")
+	t.Equal(ls.CacheHits(), 1)
+	t.Equal(ls.CacheInvalidations(), 1)
+	t.Assert(ls.CacheMisses() > 0, "mid-frame invalidation recomputes tail")
+
+	ls.Reset(root)
+	ls.BeginVStack(4.0, .Stretch)
+	ls.BeginFlexHStack(specs, 0.0, .Stretch, 24.0)
+	let a4 = ls.AllocateRect(0.0, 20.0)
+	_ = ls.AllocateRect(0.0, 20.0)
+	_ = ls.End()
+	_ = ls.End()
+	t.Assert(ApproxEq(a4.width, 90.0, 0.001), "rebuilt frame replays correctly")
+	t.Assert(ls.CacheMisses() == 0 && ls.CacheHits() > 0 && ls.CacheInvalidations() == 0, "frame after repair replays cleanly")
+}
+
+@Test
 fun TestDrawListCommandsSnapshotIsolation(t: ^testing.Test) {
 	var dl = DrawList.New()
 	dl.FillRect(Rect.New(0.0, 0.0, 12.0, 12.0), Color.Red())
@@ -1006,10 +1059,69 @@ fun BuildBenchmarkUiScene(ui: UiContext) -> DrawList {
 	ui.EndFrame()
 }
 
+fun RunLayoutReplayBenchScene(ls: ^LayoutStack, specs: List[SizeSpec]) -> I64 {
+	ls.Reset(Rect.New(0.0, 0.0, 320.0, 240.0))
+	ls.BeginPadding(EdgeInsets.All(8.0))
+	ls.BeginVStack(6.0, .Stretch)
+	ls.BeginHStack(4.0, .Center)
+	let a = ls.AllocateRect(80.0, 20.0)
+	_ = ls.Allocate(.Flex(1.0), 0.0, 20.0)
+	_ = ls.End()
+	ls.BeginFlexHStack(specs, 6.0, .Center, 36.0)
+	_ = ls.AllocateRect(0.0, 18.0)
+	_ = ls.AllocateRect(0.0, 18.0)
+	_ = ls.AllocateRect(0.0, 18.0)
+	_ = ls.End()
+	ls.BeginGrid(2, 4.0, 4.0, 24.0)
+	_ = ls.AllocateRect(0.0, 24.0)
+	_ = ls.AllocateRect(0.0, 24.0)
+	_ = ls.End()
+	ls.Spacer(3.0)
+	let b = ls.Allocate(.Fixed(24.0), 100.0, 24.0)
+	_ = ls.End()
+	_ = ls.End()
+	ls.CacheHits() * 1000 + a.width as I64 * 10 + b.y as I64
+}
+
+@Bench
+fun BenchGuiLayoutReplayCached(b: ^testing.Bench) {
+	let ls = box LayoutStack.New(Rect.New(0.0, 0.0, 320.0, 240.0))
+	let specs: List[SizeSpec] = [.Fixed(70.0), .Flex(1.0), .Flex(1.0)]
+	_ = RunLayoutReplayBenchScene(ls, specs)
+	b.Iter(() => {
+		let v = RunLayoutReplayBenchScene(ls, specs)
+		b.Keep(v)
+	})
+}
+
+@Bench
+fun BenchGuiLayoutReplayUncached(b: ^testing.Bench) {
+	let ls = box LayoutStack.New(Rect.New(0.0, 0.0, 320.0, 240.0))
+	let specs: List[SizeSpec] = [.Fixed(70.0), .Flex(1.0), .Flex(1.0)]
+	b.Iter(() => {
+		ls.InvalidateCache()
+		let v = RunLayoutReplayBenchScene(ls, specs)
+		b.Keep(v)
+	})
+}
+
 @Bench
 fun BenchGuiFrameBuild(b: ^testing.Bench) {
 	let ui = UiContext.New(320.0, 240.0)
+	// Warm once so timed iterations exercise the cached layout replay path.
+	_ = BuildBenchmarkUiScene(ui)
 	b.Iter(() => {
+		let dl = BuildBenchmarkUiScene(ui)
+		b.Keep(dl.Len())
+	})
+}
+
+@Bench
+fun BenchGuiFrameBuildUncached(b: ^testing.Bench) {
+	let ui = UiContext.New(320.0, 240.0)
+	_ = BuildBenchmarkUiScene(ui)
+	b.Iter(() => {
+		ui.InvalidateLayout()
 		let dl = BuildBenchmarkUiScene(ui)
 		b.Keep(dl.Len())
 	})

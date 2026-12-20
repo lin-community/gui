@@ -13,7 +13,7 @@ Pure-Lin, zero-dependency, renderer-agnostic immediate-mode cross-platform GUI l
 - **Nested Layout Engine (`src/layout.lin`)**:
   - `LayoutDir` (`Vertical`, `Horizontal`), `Align` (`Start`, `Center`, `End`, `Stretch`), `SizeSpec` (`Fixed`, `Flex`, `Auto`).
   - `SolveFlexSizes` 1D solver and nested `LayoutStack` supporting `VStack`, `HStack`, `Padding`, `Spacer`, `Grid`, `FlexHStack`, `FlexVStack`, and clipped `Scroll` viewports.
-  - Dirty layout cache: unchanged frames replay cached layout operations, automatically invalidating on viewport/size, theme layout-metric, and measured text changes (`InvalidateCache`, `CacheHits`, `CacheMisses`, `CacheInvalidations`).
+  - Dirty layout cache: unchanged frames replay cached layout operations/deltas without cloning op structs or flex spec lists per hit, automatically invalidating on viewport/size, theme layout-metric, and measured text changes (`InvalidateCache`, `CacheHits`, `CacheMisses`, `CacheInvalidations`).
 - **Renderer-Agnostic `DrawList` & Software Rasterizer (`src/draw.lin`)**:
   - `DrawCmd`: `FillRect`, `StrokeRect`, `FillRoundedRect`, `Line`, `Text`, `PushClip`, `PopClip`; `Commands()` returns a defensive snapshot and `Clone()` deep-copies a draw list.
   - Built-in crisp 5x7 printable ASCII bitmap font (`Font5x7Glyph`, `MeasureText`).
@@ -71,6 +71,24 @@ pub fun Main() -> I64 {
 	0
 }
 ```
+
+## Benchmarks
+
+`src/gui_test.lin` includes deterministic `@Bench` cases comparing cached vs uncached layout replay and full frame build (fixed 320x240 viewport and widget scene; cached cases warm the layout cache once, uncached cases call `InvalidateLayout`/`InvalidateCache` before every iteration), plus software rasterization.
+
+```bash
+lin bench . --samples 5 --format table
+```
+
+Measured baseline (`lin 0.20.0-dev`, `aarch64-macos`, `--samples 7 --time 250ms`; medians vary by host):
+
+| Benchmark | Median | B/op | allocs/op |
+| :--- | ---: | ---: | ---: |
+| `BenchGuiLayoutReplayCached` | 31.8 us | 0 B | 0 |
+| `BenchGuiLayoutReplayUncached` | 52.2 us | 477 B | 10 |
+| `BenchGuiFrameBuild` | 87.4 us | 8.2 KB | 43 |
+| `BenchGuiFrameBuildUncached` | 84.6 us | 8.3 KB | 45 |
+| `BenchGuiSoftwareRaster` | 7.9 ms | 0 B | 0 |
 
 ## License
 

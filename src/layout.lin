@@ -162,18 +162,11 @@ struct LayoutOp {
 	insets: EdgeInsets
 	offset: Vec2
 	spec: SizeSpec
-	specs: List[SizeSpec]
+	specs: ?List[SizeSpec]
 	outRect: Rect
-	parentIndex: I64
-	parentAfter: LayoutFrame
-	pushed: LayoutFrame
-	pushFrame: Bool
-	mutateParent: Bool
-	popFrame: Bool
 }
 
 fun NewLayoutOp(kind: LayoutOpKind) -> LayoutOp {
-	let zf = MakeFrame(.Stack, .Vertical, .Stretch, Rect.Zero(), Rect.Zero(), 0.0)
 	LayoutOp{
 		kind: kind
 		f0: 0.0
@@ -186,11 +179,25 @@ fun NewLayoutOp(kind: LayoutOpKind) -> LayoutOp {
 		insets: EdgeInsets.Zero()
 		offset: Vec2.Zero()
 		spec: .Auto
-		specs: []
+		specs: .None
 		outRect: Rect.Zero()
+	}
+}
+
+struct LayoutDelta {
+	parentIndex: I64
+	parentAfter: ?LayoutFrame
+	pushed: ?LayoutFrame
+	pushFrame: Bool
+	mutateParent: Bool
+	popFrame: Bool
+}
+
+fun NewLayoutDelta() -> LayoutDelta {
+	LayoutDelta{
 		parentIndex: -1
-		parentAfter: zf
-		pushed: zf
+		parentAfter: .None
+		pushed: .None
 		pushFrame: false
 		mutateParent: false
 		popFrame: false
@@ -242,6 +249,23 @@ fun SizeSpecListEq(a: List[SizeSpec], b: List[SizeSpec]) -> Bool {
 	true
 }
 
+fun OptSizeSpecListEq(a: ?List[SizeSpec], b: ?List[SizeSpec]) -> Bool {
+	match a {
+		.Some(al) => {
+			match b {
+				.Some(bl) => SizeSpecListEq(al, bl)
+				.None => false
+			}
+		}
+		.None => {
+			match b {
+				.None => true
+				.Some(_) => false
+			}
+		}
+	}
+}
+
 fun CloneSizeSpecs(specs: List[SizeSpec]) -> List[SizeSpec] {
 	let out: List[SizeSpec] = []
 	var i = 0
@@ -261,15 +285,18 @@ fun LayoutOpInputsEqual(a: LayoutOp, b: LayoutOp) -> Bool {
 	if !EdgeInsetsEq(a.insets, b.insets) { return false }
 	if !Vec2Eq(a.offset, b.offset) { return false }
 	if !SizeSpecEq(a.spec, b.spec) { return false }
-	if !SizeSpecListEq(a.specs, b.specs) { return false }
+	if !OptSizeSpecListEq(a.specs, b.specs) { return false }
 	true
 }
 
 struct LayoutCache {
 	entries: List[LayoutOp]
+	deltas: List[LayoutDelta]
 	recording: List[LayoutOp]
+	recordingDeltas: List[LayoutDelta]
 	cursor: I64
 	replaying: Bool
+	rebuilding: Bool
 	hasCachedFrame: Bool
 	dirty: Bool
 	cachedRoot: Rect
@@ -281,9 +308,12 @@ struct LayoutCache {
 fun NewLayoutCache() -> LayoutCache {
 	LayoutCache{
 		entries: []
+		deltas: []
 		recording: []
+		recordingDeltas: []
 		cursor: 0
 		replaying: false
+		rebuilding: false
 		hasCachedFrame: false
 		dirty: false
 		cachedRoot: Rect.Zero()
@@ -313,7 +343,35 @@ def LayoutStack {
 	pub fun Reset(var self, rootBounds: Rect) {
 		self.rootBounds = rootBounds
 		self.ResetCacheFrame(rootBounds)
-		self.frames.Clear()
+		if self.frames.Len() > 0 {
+			// Reuse the root frame (and its reused slot list) so cache-hit frames do not
+			// allocate a fresh root frame on every Reset.
+			var root = self.frames[0]
+			root.kind = .Stack
+			root.dir = .Vertical
+			root.align = .Stretch
+			root.bounds = rootBounds
+			root.clipRect = rootBounds
+			root.spacing = 0.0
+			root.cursor = 0.0
+			root.itemCount = 0
+			root.contentMain = 0.0
+			root.contentCross = 0.0
+			root.allocatedInParent = false
+			root.insets = EdgeInsets.Zero()
+			root.columns = 1
+			root.colSpacing = 0.0
+			root.rowSpacing = 0.0
+			root.rowHeight = 0.0
+			root.cellIndex = 0
+			root.slotSizes.Clear()
+			root.slotIndex = 0
+			root.viewport = rootBounds
+			root.scrollOffset = Vec2.Zero()
+			self.frames.Clear()
+			self.frames.Push(root)
+			return
+		}
 		self.frames.Push(MakeFrame(.Stack, .Vertical, .Stretch, rootBounds, rootBounds, 0.0))
 	}
 
@@ -322,7 +380,8 @@ def LayoutStack {
 	pub fun InvalidateCache(var self) {
 		var c = self.cache
 		c.dirty = true
-		c.replaying = false
+		// Keep `replaying` intact so an in-flight replay frame can begin a rebuild on
+		// its next operation and carry forward any already-replayed prefix ops.
 		self.cache = c
 	}
 
@@ -351,93 +410,140 @@ def LayoutStack {
 	}
 
 	fun ResetCacheFrame(var self, rootBounds: Rect) {
-		var c = self.cache
-		let oldEntries = c.entries
-		c.entries = c.recording
-		c.recording = oldEntries
-		c.recording.Clear()
-		c.cursor = 0
-		c.hits = 0
-		c.misses = 0
-		c.invalidations = 0
-		if c.dirty {
-			c.invalidations += 1
-			c.dirty = false
-			c.replaying = false
-			c.entries.Clear()
-		} else if c.hasCachedFrame && !RectEq(rootBounds, c.cachedRoot) {
-			c.invalidations += 1
-			c.replaying = false
-			c.entries.Clear()
-		} else if c.hasCachedFrame && c.entries.Len() > 0 {
-			c.replaying = true
+		// Commit the previous frame's recorded operations only if it diverged from the
+		// cache. Pure replay frames keep `entries`/`deltas` in place with zero op copies.
+		if self.cache.rebuilding {
+			let oldEntries = self.cache.entries
+			self.cache.entries = self.cache.recording
+			self.cache.recording = oldEntries
+			let oldDeltas = self.cache.deltas
+			self.cache.deltas = self.cache.recordingDeltas
+			self.cache.recordingDeltas = oldDeltas
+			self.cache.rebuilding = false
+		}
+		self.cache.recording.Clear()
+		self.cache.recordingDeltas.Clear()
+		self.cache.cursor = 0
+		self.cache.hits = 0
+		self.cache.misses = 0
+		self.cache.invalidations = 0
+		if self.cache.dirty {
+			self.cache.invalidations += 1
+			self.cache.dirty = false
+			self.cache.replaying = false
+			self.cache.rebuilding = true
+			self.cache.entries.Clear()
+			self.cache.deltas.Clear()
+			self.cache.recording.Clear()
+			self.cache.recordingDeltas.Clear()
+		} else if self.cache.hasCachedFrame && !RectEq(rootBounds, self.cache.cachedRoot) {
+			self.cache.invalidations += 1
+			self.cache.replaying = false
+			self.cache.rebuilding = true
+			self.cache.entries.Clear()
+			self.cache.deltas.Clear()
+			self.cache.recording.Clear()
+			self.cache.recordingDeltas.Clear()
+		} else if self.cache.hasCachedFrame && self.cache.entries.Len() > 0 {
+			self.cache.replaying = true
+			self.cache.rebuilding = false
 		} else {
-			c.replaying = false
+			self.cache.replaying = false
+			self.cache.rebuilding = true
+			self.cache.recording.Clear()
+			self.cache.recordingDeltas.Clear()
 		}
-		c.cachedRoot = rootBounds
-		c.hasCachedFrame = true
-		self.cache = c
+		self.cache.cachedRoot = rootBounds
+		self.cache.hasCachedFrame = true
 	}
 
-	fun TryReplay(var self, op: LayoutOp) -> ?LayoutOp {
-		var c = self.cache
-		if !c.replaying { return .None }
-		if c.dirty {
-			c.dirty = false
-			c.replaying = false
-			c.invalidations += 1
-			self.cache = c
+	fun BeginRebuild(var self) {
+		self.cache.replaying = false
+		self.cache.rebuilding = true
+		self.cache.invalidations += 1
+		// Carry already-replayed prefix ops into the new recording list so the next
+		// frame sees the complete current frame.
+		let prefix = self.cache.cursor
+		var i = 0
+		for i < prefix {
+			let prior = self.cache.entries[i]
+			let priorDelta = self.cache.deltas[i]
+			self.cache.recording.Push(prior)
+			self.cache.recordingDeltas.Push(priorDelta)
+			i += 1
+		}
+	}
+
+	fun TryReplay(var self, op: LayoutOp) -> ?Rect {
+		if !self.cache.replaying { return .None }
+		if self.cache.dirty {
+			self.cache.dirty = false
+			self.BeginRebuild()
 			return .None
 		}
-		let idx = c.cursor
-		if idx >= c.entries.Len() {
-			c.replaying = false
-			c.invalidations += 1
-			self.cache = c
+		let idx = self.cache.cursor
+		if idx >= self.cache.entries.Len() {
+			self.BeginRebuild()
 			return .None
 		}
-		let cached = c.entries[idx]
+		let cached = self.cache.entries[idx]
 		if !LayoutOpInputsEqual(cached, op) {
-			c.replaying = false
-			c.invalidations += 1
-			self.cache = c
+			self.BeginRebuild()
 			return .None
 		}
-		c.cursor += 1
-		c.hits += 1
-		c.recording.Push(cached)
-		self.cache = c
-		.Some(cached)
-	}
-
-	fun ApplyCachedDelta(var self, cached: LayoutOp) {
-		if cached.popFrame {
+		self.cache.cursor += 1
+		self.cache.hits += 1
+		let delta = self.cache.deltas[idx]
+		if delta.popFrame {
 			if self.frames.Len() > 1 {
 				_ = self.frames.Pop()
 			}
-			if cached.parentIndex >= 0 && cached.parentIndex < self.frames.Len() {
-				self.frames[cached.parentIndex] = cached.parentAfter
+			if delta.parentIndex >= 0 && delta.parentIndex < self.frames.Len() {
+				if let .Some(after) = delta.parentAfter {
+					self.frames[delta.parentIndex] = after
+				}
 			}
-			return
+			return .Some(cached.outRect)
 		}
-		if cached.pushFrame {
-			if cached.parentIndex >= 0 && cached.parentIndex < self.frames.Len() {
-				self.frames[cached.parentIndex] = cached.parentAfter
+		if delta.pushFrame {
+			if delta.parentIndex >= 0 && delta.parentIndex < self.frames.Len() {
+				if let .Some(after) = delta.parentAfter {
+					self.frames[delta.parentIndex] = after
+				}
 			}
-			self.frames.Push(cached.pushed)
-			return
+			if let .Some(pushed) = delta.pushed {
+				self.frames.Push(pushed)
+			}
+			return .Some(cached.outRect)
 		}
-		if cached.mutateParent && cached.parentIndex >= 0 && cached.parentIndex < self.frames.Len() {
-			self.frames[cached.parentIndex] = cached.parentAfter
+		if delta.mutateParent && delta.parentIndex >= 0 && delta.parentIndex < self.frames.Len() {
+			if let .Some(after) = delta.parentAfter {
+				self.frames[delta.parentIndex] = after
+			}
 		}
+		.Some(cached.outRect)
 	}
 
 	fun RecordOp(var self, op: LayoutOp) {
-		var c = self.cache
-		c.recording.Push(op)
-		c.cursor += 1
-		c.misses += 1
-		self.cache = c
+		if !self.cache.rebuilding {
+			// Defensive: recording always happens in rebuild mode.
+			self.cache.rebuilding = true
+		}
+		self.cache.recording.Push(op)
+		self.cache.recordingDeltas.Push(NewLayoutDelta())
+		self.cache.cursor += 1
+		self.cache.misses += 1
+	}
+
+	fun RecordDeltaOp(var self, op: LayoutOp, delta: LayoutDelta) {
+		if !self.cache.rebuilding {
+			// Defensive: recording always happens in rebuild mode.
+			self.cache.rebuilding = true
+		}
+		self.cache.recording.Push(op)
+		self.cache.recordingDeltas.Push(delta)
+		self.cache.cursor += 1
+		self.cache.misses += 1
 	}
 
 	/// Number of active frames on the stack (always `>= 1`).
@@ -558,14 +664,14 @@ def LayoutStack {
 	}
 
 	fun RecordPushedFrame(var self, op: LayoutOp, parentIdx: I64) {
-		var out = op
-		out.parentIndex = parentIdx
+		var delta = NewLayoutDelta()
+		delta.parentIndex = parentIdx
 		if parentIdx >= 0 && parentIdx < self.frames.Len() {
-			out.parentAfter = self.frames[parentIdx]
+			delta.parentAfter = .Some(self.frames[parentIdx])
 		}
-		out.pushed = self.frames[self.frames.Len() - 1]
-		out.pushFrame = true
-		self.RecordOp(out)
+		delta.pushed = .Some(self.frames[self.frames.Len() - 1])
+		delta.pushFrame = true
+		self.RecordDeltaOp(op, delta)
 	}
 
 	/// Pushes a vertical stack (`VStack`) inside the current container's remaining space (or next slot).
@@ -575,10 +681,7 @@ def LayoutStack {
 		op.f0 = spacing
 		op.align = align
 		match self.TryReplay(op) {
-			.Some(cached) => {
-				self.ApplyCachedDelta(cached)
-				return
-			}
+			.Some(_) => return
 			.None => {}
 		}
 		let parentIdx = self.frames.Len() - 1
@@ -604,10 +707,7 @@ def LayoutStack {
 		op.f0 = spacing
 		op.align = align
 		match self.TryReplay(op) {
-			.Some(cached) => {
-				self.ApplyCachedDelta(cached)
-				return
-			}
+			.Some(_) => return
 			.None => {}
 		}
 		let parentIdx = self.frames.Len() - 1
@@ -625,10 +725,7 @@ def LayoutStack {
 		op.f0 = spacing
 		op.align = align
 		match self.TryReplay(op) {
-			.Some(cached) => {
-				self.ApplyCachedDelta(cached)
-				return
-			}
+			.Some(_) => return
 			.None => {}
 		}
 		let parentIdx = self.frames.Len() - 1
@@ -654,10 +751,7 @@ def LayoutStack {
 		op.f1 = height
 		op.align = align
 		match self.TryReplay(op) {
-			.Some(cached) => {
-				self.ApplyCachedDelta(cached)
-				return
-			}
+			.Some(_) => return
 			.None => {}
 		}
 		let parentIdx = self.frames.Len() - 1
@@ -679,10 +773,7 @@ def LayoutStack {
 		op.f0 = spacing
 		op.align = align
 		match self.TryReplay(op) {
-			.Some(cached) => {
-				self.ApplyCachedDelta(cached)
-				return
-			}
+			.Some(_) => return
 			.None => {}
 		}
 		let parentIdx = self.frames.Len() - 1
@@ -699,10 +790,7 @@ def LayoutStack {
 		var op = NewLayoutOp(.BeginPadding)
 		op.insets = insets
 		match self.TryReplay(op) {
-			.Some(cached) => {
-				self.ApplyCachedDelta(cached)
-				return
-			}
+			.Some(_) => return
 			.None => {}
 		}
 		let parentIdx = self.frames.Len() - 1
@@ -733,10 +821,7 @@ def LayoutStack {
 		op.f1 = rowSpacing
 		op.f2 = rowHeight
 		match self.TryReplay(op) {
-			.Some(cached) => {
-				self.ApplyCachedDelta(cached)
-				return
-			}
+			.Some(_) => return
 			.None => {}
 		}
 		let parentIdx = self.frames.Len() - 1
@@ -756,17 +841,15 @@ def LayoutStack {
 
 	pub fun BeginFlexHStack(var self, specs: List[SizeSpec], spacing: F64, align: Align, height: F64) {
 		var op = NewLayoutOp(.BeginFlexHStack)
-		op.specs = CloneSizeSpecs(specs)
+		op.specs = .Some(specs)
 		op.f0 = spacing
 		op.f1 = height
 		op.align = align
 		match self.TryReplay(op) {
-			.Some(cached) => {
-				self.ApplyCachedDelta(cached)
-				return
-			}
+			.Some(_) => return
 			.None => {}
 		}
+		op.specs = .Some(CloneSizeSpecs(specs))
 		let parentIdx = self.frames.Len() - 1
 		let clip = self.CurrentClip()
 		let w = self.AvailableWidth()
@@ -785,17 +868,15 @@ def LayoutStack {
 
 	pub fun BeginFlexVStack(var self, specs: List[SizeSpec], spacing: F64, align: Align, width: F64) {
 		var op = NewLayoutOp(.BeginFlexVStack)
-		op.specs = CloneSizeSpecs(specs)
+		op.specs = .Some(specs)
 		op.f0 = spacing
 		op.f1 = width
 		op.align = align
 		match self.TryReplay(op) {
-			.Some(cached) => {
-				self.ApplyCachedDelta(cached)
-				return
-			}
+			.Some(_) => return
 			.None => {}
 		}
+		op.specs = .Some(CloneSizeSpecs(specs))
 		let parentIdx = self.frames.Len() - 1
 		let clip = self.CurrentClip()
 		let w = if width > 0.0 { width } else { self.AvailableWidth() }
@@ -819,10 +900,7 @@ def LayoutStack {
 		op.f0 = spacing
 		op.align = align
 		match self.TryReplay(op) {
-			.Some(cached) => {
-				self.ApplyCachedDelta(cached)
-				return
-			}
+			.Some(_) => return
 			.None => {}
 		}
 		let parentIdx = self.frames.Len() - 1
@@ -842,10 +920,7 @@ def LayoutStack {
 		var op = NewLayoutOp(.Spacer)
 		op.f0 = size
 		match self.TryReplay(op) {
-			.Some(cached) => {
-				self.ApplyCachedDelta(cached)
-				return
-			}
+			.Some(_) => return
 			.None => {}
 		}
 		let idx = self.frames.Len() - 1
@@ -857,9 +932,12 @@ def LayoutStack {
 				f.contentMain = f.cursor
 			}
 			self.frames[idx] = f
-			op.parentIndex = idx
-			op.parentAfter = f
-			op.mutateParent = true
+			var delta = NewLayoutDelta()
+			delta.parentIndex = idx
+			delta.parentAfter = .Some(f)
+			delta.mutateParent = true
+			self.RecordDeltaOp(op, delta)
+			return
 		}
 		self.RecordOp(op)
 	}
@@ -872,21 +950,19 @@ def LayoutStack {
 		op.f0 = autoW
 		op.f1 = autoH
 		match self.TryReplay(op) {
-			.Some(cached) => {
-				self.ApplyCachedDelta(cached)
-				return cached.outRect
-			}
+			.Some(rect) => return rect
 			.None => {}
 		}
 		let idx = self.frames.Len() - 1
 		let rect = self.AllocateCore(mainSpec, autoW, autoH)
-		op.parentIndex = idx
+		var delta = NewLayoutDelta()
+		delta.parentIndex = idx
 		if idx >= 0 {
-			op.parentAfter = self.frames[idx]
-			op.mutateParent = true
+			delta.parentAfter = .Some(self.frames[idx])
+			delta.mutateParent = true
 		}
 		op.outRect = rect
-		self.RecordOp(op)
+		self.RecordDeltaOp(op, delta)
 		rect
 	}
 
@@ -1033,10 +1109,7 @@ def LayoutStack {
 	pub fun End(var self) -> Rect {
 		var op = NewLayoutOp(.End)
 		match self.TryReplay(op) {
-			.Some(cached) => {
-				self.ApplyCachedDelta(cached)
-				return cached.outRect
-			}
+			.Some(rect) => return rect
 			.None => {}
 		}
 		if self.frames.Len() <= 1 {
@@ -1099,12 +1172,13 @@ def LayoutStack {
 			_ => Rect.New(popped.bounds.x, popped.bounds.y, usedW, usedH)
 		}
 		op.outRect = r
-		op.popFrame = true
-		op.parentIndex = self.frames.Len() - 1
-		if op.parentIndex >= 0 {
-			op.parentAfter = self.frames[op.parentIndex]
+		var delta = NewLayoutDelta()
+		delta.popFrame = true
+		delta.parentIndex = self.frames.Len() - 1
+		if delta.parentIndex >= 0 {
+			delta.parentAfter = .Some(self.frames[delta.parentIndex])
 		}
-		self.RecordOp(op)
+		self.RecordDeltaOp(op, delta)
 		r
 	}
 }
