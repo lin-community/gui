@@ -364,7 +364,9 @@ def UiContext {
 			i += 1
 		}
 		st.prevMouseDown = st.input.mouseDown
-		st.drawList
+		// Return an independent snapshot; the internal draw list is cleared and reused on
+		// the next BeginFrame, so returning it directly would empty this frame on reuse.
+		st.drawList.Clone()
 	}
 
 	/// Emits a solid background fill covering the entire viewport using `theme.background`.
@@ -390,7 +392,7 @@ def UiContext {
 	}
 
 	pub fun DrawList(self) -> DrawList {
-		self.state.drawList
+		self.state.drawList.Clone()
 	}
 
 	pub fun FrameCount(self) -> I64 {

@@ -180,7 +180,6 @@ def UiContext {
 		}
 
 		let bgColor = if primary {
-
 			if active {
 				theme.accentActive
 			} else if hovered {
@@ -278,7 +277,6 @@ def UiContext {
 		let boxRect = Rect.New(rect.x, boxY, boxSize, boxSize)
 
 		let fillColor = if nextVal {
-
 			if hovered {
 				theme.accentHover
 			} else {

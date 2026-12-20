@@ -60,6 +60,24 @@ def DrawList {
 		self.clipStack.Clear()
 	}
 
+	/// Returns a deep snapshot of this draw list that remains valid after later
+	/// `Clear` calls or subsequent frames reuse the source buffers.
+	pub fun Clone(self) -> DrawList {
+		let cmds: List[DrawCmd] = []
+		var i = 0
+		for i < self.commands.Len() {
+			cmds.Push(self.commands[i])
+			i += 1
+		}
+		let clips: List[Rect] = []
+		var j = 0
+		for j < self.clipStack.Len() {
+			clips.Push(self.clipStack[j])
+			j += 1
+		}
+		DrawList{ commands: cmds; clipStack: clips }
+	}
+
 	pub fun Len(self) -> I64 {
 		self.commands.Len()
 	}
@@ -407,20 +425,44 @@ def SoftwareSurface {
 		}
 	}
 
-	/// Resizes the surface to `width x height`, reusing the pixel buffer when possible.
+	/// Resizes the surface to `width x height`, assigning fresh pixel storage so
+	/// previously retained surface values sharing the old buffer stay intact.
 	pub fun Resize(var self, width: I64, height: I64, color: Color) {
 		let w = MaxI64(0, width)
 		let h = MaxI64(0, height)
 		self.width = w
 		self.height = h
-		self.pixels.Clear()
-		self.clipStack.Clear()
 		let count = w * h
 		let packed = color.ToU32()
+		let pixels: List[U32] = []
 		var i = 0
 		for i < count {
-			self.pixels.Push(packed)
+			pixels.Push(packed)
 			i += 1
+		}
+		self.pixels = pixels
+		self.clipStack = []
+	}
+
+	/// Returns an independent copy of this surface (pixels and clip stack are deep-copied).
+	pub fun Clone(self) -> SoftwareSurface {
+		let pixels: List[U32] = []
+		var i = 0
+		for i < self.pixels.Len() {
+			pixels.Push(self.pixels[i])
+			i += 1
+		}
+		let clips: List[Rect] = []
+		var j = 0
+		for j < self.clipStack.Len() {
+			clips.Push(self.clipStack[j])
+			j += 1
+		}
+		SoftwareSurface{
+			width: self.width
+			height: self.height
+			pixels: pixels
+			clipStack: clips
 		}
 	}
 
