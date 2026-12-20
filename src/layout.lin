@@ -152,7 +152,7 @@ def LayoutStack {
 
 	pub fun Reset(var self, rootBounds: Rect) {
 		self.rootBounds = rootBounds
-		self.frames = []
+		self.frames.Clear()
 		self.frames.Push(MakeFrame(.Stack, .Vertical, .Stretch, rootBounds, rootBounds, 0.0))
 	}
 

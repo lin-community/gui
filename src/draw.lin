@@ -6,6 +6,7 @@ pub const FONT_5X7_WIDTH: I64 = 5
 pub const FONT_5X7_HEIGHT: I64 = 7
 pub const FONT_5X7_ADVANCE_X: I64 = 6
 pub const FONT_5X7_ADVANCE_Y: I64 = 8
+const MAX_TEXT_MEASURE_CACHE: I64 = 1024
 
 // --- Renderer-Agnostic Draw Commands ---
 
@@ -55,8 +56,8 @@ def DrawList {
 	}
 
 	pub fun Clear(var self) {
-		self.commands = []
-		self.clipStack = []
+		self.commands.Clear()
+		self.clipStack.Clear()
 	}
 
 	pub fun Len(self) -> I64 {
@@ -301,6 +302,45 @@ pub fun MeasureText(text: String, scale: I64) -> Vec2 {
 	Vec2.New(MeasureTextWidth(text, scale), MeasureTextHeight(text, scale))
 }
 
+/// Bounded cache of measured `(width, height)` text extents keyed by `scale:text`.
+pub struct TextMeasureCache {
+	entries: Map[String, Vec2]
+}
+
+def TextMeasureCache {
+	/// Creates an empty text measurement cache.
+	pub fun New() -> TextMeasureCache {
+		TextMeasureCache{ entries: Map.New() }
+	}
+
+	/// Returns cached `(width, height)` for `text` at `scale`, measuring and storing on miss.
+	pub fun Measure(var self, text: String, scale: I64) -> Vec2 {
+		if scale <= 0 || text.Len() == 0 { return Vec2.Zero() }
+		if text.Len() > 128 { return MeasureText(text, scale) }
+		let key = I64ToString(scale) + ":" + text
+		match self.entries.Get(key) {
+			.Some(v) => v
+			.None => {
+				let v = MeasureText(text, scale)
+				if self.entries.Len() < MAX_TEXT_MEASURE_CACHE {
+					self.entries.Set(key, v)
+				}
+				v
+			}
+		}
+	}
+
+	/// Returns the number of cached measurements.
+	pub fun Len(self) -> I64 {
+		self.entries.Len()
+	}
+
+	/// Clears all cached measurements.
+	pub fun Clear(var self) {
+		self.entries = Map.New()
+	}
+}
+
 // --- Pure-Lin RGBA8888 Software Rasterizer ---
 
 struct IntClip {
@@ -364,6 +404,23 @@ def SoftwareSurface {
 			height: h
 			pixels: pixels
 			clipStack: []
+		}
+	}
+
+	/// Resizes the surface to `width x height`, reusing the pixel buffer when possible.
+	pub fun Resize(var self, width: I64, height: I64, color: Color) {
+		let w = MaxI64(0, width)
+		let h = MaxI64(0, height)
+		self.width = w
+		self.height = h
+		self.pixels.Clear()
+		self.clipStack.Clear()
+		let count = w * h
+		let packed = color.ToU32()
+		var i = 0
+		for i < count {
+			self.pixels.Push(packed)
+			i += 1
 		}
 	}
 

@@ -107,7 +107,7 @@ def UiContext {
 	pub fun LabelColored(self, text: String, color: Color) -> Rect {
 		let st = self.state
 		let scale = MaxI64(1, st.theme.fontScale)
-		let size = MeasureText(text, scale)
+		let size = st.measureCache.Measure(text, scale)
 		let rect = st.layout.AllocateRect(size.x, MaxF64(size.y, st.theme.LineHeight()))
 		let textY = rect.y + MaxF64(0.0, (rect.height - size.y) * 0.5)
 		st.drawList.Text(Vec2.New(rect.x, textY), text, color, scale)
@@ -119,7 +119,7 @@ def UiContext {
 	pub fun Heading(self, text: String) -> Rect {
 		let st = self.state
 		let scale = MaxI64(1, st.theme.fontScale) + 1
-		let size = MeasureText(text, scale)
+		let size = st.measureCache.Measure(text, scale)
 		let rect = st.layout.AllocateRect(size.x, size.y + 4.0)
 		st.drawList.Text(Vec2.New(rect.x, rect.y + 2.0), text, st.theme.text, scale)
 		rect
@@ -151,7 +151,7 @@ def UiContext {
 		let st = self.state
 		let theme = st.theme
 		let scale = MaxI64(1, theme.fontScale)
-		let textSize = MeasureText(label, scale)
+		let textSize = st.measureCache.Measure(label, scale)
 		let autoW = if width > 0.0 { width } else { MaxF64(textSize.x + theme.padding * 2.0, 64.0) }
 		let autoH = if height > 0.0 { height } else { MaxF64(theme.itemHeight, textSize.y + 10.0) }
 		let rect = st.layout.AllocateRect(autoW, autoH)
@@ -245,7 +245,7 @@ def UiContext {
 		let scale = MaxI64(1, theme.fontScale)
 		let boxSize = 16.0
 		let gap = 8.0
-		let textSize = MeasureText(label, scale)
+		let textSize = st.measureCache.Measure(label, scale)
 		let autoW = boxSize + gap + textSize.x + 4.0
 		let autoH = MaxF64(theme.itemHeight, MaxF64(boxSize + 4.0, textSize.y + 4.0))
 		let rect = st.layout.AllocateRect(autoW, autoH)
@@ -321,7 +321,7 @@ def UiContext {
 		let scale = MaxI64(1, theme.fontScale)
 		let dotSize = 16.0
 		let gap = 8.0
-		let textSize = MeasureText(label, scale)
+		let textSize = st.measureCache.Measure(label, scale)
 		let autoW = dotSize + gap + textSize.x + 4.0
 		let autoH = MaxF64(theme.itemHeight, MaxF64(dotSize + 4.0, textSize.y + 4.0))
 		let rect = st.layout.AllocateRect(autoW, autoH)
@@ -455,7 +455,7 @@ def UiContext {
 		if label.Len() > 0 {
 			st.drawList.Text(Vec2.New(rect.x, rect.y), label, theme.text, scale)
 			let valStr = FormatDecimal1(curVal)
-			let valW = MeasureTextWidth(valStr, scale)
+			let valW = st.measureCache.Measure(valStr, scale).x
 			let valX = MaxF64(rect.x, rect.Right() - valW)
 			st.drawList.Text(Vec2.New(valX, rect.y), valStr, theme.textMuted, scale)
 		}
@@ -517,7 +517,7 @@ def UiContext {
 		st.drawList.StrokeRect(rect, theme.border, theme.borderWidth)
 
 		if label.Len() > 0 {
-			let textSize = MeasureText(label, scale)
+			let textSize = st.measureCache.Measure(label, scale)
 			let tx = rect.x + MaxF64(4.0, (rect.width - textSize.x) * 0.5)
 			let ty = rect.y + MaxF64(2.0, (rect.height - textSize.y) * 0.5)
 			st.drawList.PushClip(rect)
@@ -726,7 +726,7 @@ def UiContext {
 				st.drawList.FillRect(Rect.New(tabRect.x, tabRect.Bottom() - 2.0, tabRect.width, 2.0), theme.accent)
 			}
 
-			let textSize = MeasureText(labels[i], scale)
+			let textSize = st.measureCache.Measure(labels[i], scale)
 			let tx = tabRect.x + MaxF64(4.0, (tabRect.width - textSize.x) * 0.5)
 			let ty = tabRect.y + MaxF64(2.0, (tabRect.height - textSize.y) * 0.5)
 			st.drawList.PushClip(tabRect)

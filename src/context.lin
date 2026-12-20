@@ -238,6 +238,7 @@ struct UiState {
 	textCursors: Map[U64, I64]
 	activeScrolls: List[ActiveScrollInfo]
 	activePanels: List[ActivePanelInfo]
+	measureCache: TextMeasureCache
 	frameCount: I64
 }
 
@@ -276,6 +277,7 @@ def UiContext {
 			textCursors: Map.New()
 			activeScrolls: []
 			activePanels: []
+			measureCache: TextMeasureCache.New()
 			frameCount: 0
 		}
 		UiContext{ state: st }
@@ -324,12 +326,25 @@ def UiContext {
 
 		st.drawList.Clear()
 		st.layout.Reset(st.viewport)
-		st.idStack = []
+		st.idStack.Clear()
 		st.hoveredId = 0u64
 		st.anyWidgetPressed = false
-		st.focusOrder = []
-		st.activeScrolls = []
-		st.activePanels = []
+		st.focusOrder.Clear()
+		st.activeScrolls.Clear()
+		st.activePanels.Clear()
+	}
+
+	/// Begins a new UI frame with an explicit `theme`, updating context state without shared mutable globals.
+
+	pub fun BeginFrameWithTheme(self, input: GuiInput, theme: Theme) {
+		self.state.theme = theme
+		self.BeginFrame(input)
+	}
+
+	/// Measures `text` at `scale` using the per-context bounded measurement cache.
+
+	pub fun MeasureText(self, text: String, scale: I64) -> Vec2 {
+		self.state.measureCache.Measure(text, scale)
 	}
 
 	/// Completes the current frame, updates persistent interaction state, and returns the recorded `DrawList`.
@@ -342,7 +357,12 @@ def UiContext {
 		if st.input.mouseReleased {
 			st.activeId = 0u64
 		}
-		st.prevFocusOrder = st.focusOrder
+		st.prevFocusOrder.Clear()
+		var i = 0
+		for i < st.focusOrder.Len() {
+			st.prevFocusOrder.Push(st.focusOrder[i])
+			i += 1
+		}
 		st.prevMouseDown = st.input.mouseDown
 		st.drawList
 	}

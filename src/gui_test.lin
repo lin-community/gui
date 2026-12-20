@@ -6,6 +6,10 @@ struct IntCell {
 	value: I64
 }
 
+struct PairedSurf {
+	surf: SoftwareSurface
+}
+
 fun ApproxEq(a: F64, b: F64, eps: F64) -> Bool {
 	let d = a - b
 	if d < 0.0 {
@@ -653,4 +657,111 @@ fun TestExtendedWidgetsTextEditingLinesAndRoundedRects(t: ^testing.Test) {
 	// Scaled multi-line text draws non-background pixels on both line 1 and line 2
 	t.Assert(surf.CountNonBackgroundInRect(Rect.New(45.0, 5.0, 14.0, 16.0), bg) > 10, "Scaled text line 1 rendered")
 	t.Assert(surf.CountNonBackgroundInRect(Rect.New(45.0, 21.0, 14.0, 16.0), bg) > 10, "Scaled text line 2 rendered")
+}
+
+@Test
+fun TestThemeRolesMeasureCacheAndBufferReuse(t: ^testing.Test) {
+	// GU-2: semantic color role lookup without allocation
+	let dark = Theme.Dark()
+	t.Assert(dark.Color(.Background) == dark.background)
+	t.Assert(dark.Color(.Accent) == dark.accent)
+	t.Assert(dark.Color(.BorderFocused) == dark.borderFocused)
+	t.Assert(dark.Color(.Danger) == dark.danger)
+	let light = Theme.Light()
+	t.Assert(light.Color(.Surface) == light.surface)
+	t.Assert(light.Color(.InputBg) == light.inputBg)
+
+	// TextMeasureCache consistency with MeasureText and bounded size
+	var cache = TextMeasureCache.New()
+	t.Equal(cache.Len(), 0)
+	let m1 = cache.Measure("Hello Lin", 1)
+	let m2 = cache.Measure("Hello Lin", 1)
+	t.Assert(m1 == m2)
+	t.Equal(cache.Len(), 1)
+	let expected = MeasureText("Hello Lin", 1)
+	t.Assert(ApproxEq(m1.x, expected.x, 0.001) && ApproxEq(m1.y, expected.y, 0.001))
+	_ = cache.Measure("Hello Lin", 2)
+	t.Equal(cache.Len(), 2)
+	cache.Clear()
+	t.Equal(cache.Len(), 0)
+
+	// DrawList.Clear and LayoutStack.Reset reuse buffers
+	var dl = DrawList.New()
+	dl.FillRect(Rect.New(0.0, 0.0, 10.0, 10.0), Color.Red())
+	dl.PushClip(Rect.New(0.0, 0.0, 5.0, 5.0))
+	t.Equal(dl.Len(), 2)
+	t.Equal(dl.ClipDepth(), 1)
+	dl.Clear()
+	t.Equal(dl.Len(), 0)
+	t.Equal(dl.ClipDepth(), 0)
+
+	var ls = LayoutStack.New(Rect.New(0.0, 0.0, 100.0, 100.0))
+	ls.BeginVStack(4.0, .Stretch)
+	_ = ls.AllocateRect(20.0, 10.0)
+	ls.Reset(Rect.New(0.0, 0.0, 200.0, 150.0))
+	t.Equal(ls.Depth(), 1)
+	t.Assert(ApproxEq(ls.CurrentBounds().width, 200.0, 0.001))
+
+	// SoftwareSurface.Resize reuses pixel storage and clears clip stack
+	var surf = SoftwareSurface.NewFilled(4, 3, Color.Black())
+	surf.PushClip(Rect.New(0.0, 0.0, 1.0, 1.0))
+	surf.Resize(5, 2, Color.White())
+	t.Equal(surf.Width(), 5)
+	t.Equal(surf.Height(), 2)
+	t.Assert(surf.ActiveClip().width == 5.0)
+	t.Assert(surf.GetPixel(0, 0) == Color.White())
+
+	// BeginFrameWithTheme applies theme explicitly per context instance
+	let ui1 = UiContext.New(200.0, 100.0)
+	let ui2 = UiContext.New(200.0, 100.0)
+	ui1.BeginFrameWithTheme(GuiInput.New(), Theme.Dark())
+	ui2.BeginFrameWithTheme(GuiInput.New(), Theme.Light())
+	_ = ui1.EndFrame()
+	_ = ui2.EndFrame()
+	t.Assert(ui1.Theme().Color(.Background) == Theme.Dark().background)
+	t.Assert(ui2.Theme().Color(.Background) == Theme.Light().background)
+	// MeasureText on UiContext populates its own bounded cache
+	let measured = ui1.MeasureText("Cache me", 1)
+	t.Assert(measured.x > 0.0 && measured.y > 0.0)
+}
+
+fun BuildBenchmarkUiScene(ui: UiContext) -> DrawList {
+	ui.BeginFrame(GuiInput.New().WithMousePos(40.0, 80.0))
+	ui.FillBackground()
+	ui.BeginPadding(EdgeInsets.All(8.0))
+	_ = ui.Panel("Bench Panel", 200.0, () => {
+		_ = ui.Heading("Benchmark")
+		_ = ui.ProgressBar(0.5)
+		_ = ui.Checkbox("Option A", true)
+		_ = ui.Checkbox("Option B", false)
+		_ = ui.Slider("Volume", 0.4, 0.0, 1.0)
+		_ = ui.TextInput("name", "Lin GUI", "Type...")
+		_ = ui.Button("Apply")
+		_ = ui.PrimaryButton("Save")
+	})
+	_ = ui.EndLayout()
+	ui.EndFrame()
+}
+
+@Bench
+fun BenchGuiFrameBuild(b: ^testing.Bench) {
+	let ui = UiContext.New(320.0, 240.0)
+	b.Iter(() => {
+		let dl = BuildBenchmarkUiScene(ui)
+		b.Keep(dl.Len())
+	})
+}
+
+@Bench
+fun BenchGuiSoftwareRaster(b: ^testing.Bench) {
+	let theme = Theme.Dark()
+	let ui = UiContext.WithTheme(320.0, 240.0, theme)
+	let holder = box PairedSurf{ surf: SoftwareSurface.NewFilled(320, 240, theme.background) }
+	let dl = BuildBenchmarkUiScene(ui)
+	b.SetBytes(320 * 240 * 4)
+	b.Iter(() => {
+		holder.surf.Clear(theme.background)
+		holder.surf.Render(dl)
+		b.Keep(holder.surf.GetPixelU32(160, 120))
+	})
 }

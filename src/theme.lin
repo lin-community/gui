@@ -475,6 +475,30 @@ def Color {
 
 // --- Theme ---
 
+/// Named semantic color roles resolved from `Theme` without allocations.
+pub enum ThemeRole {
+	Background
+	Surface
+	SurfaceAlt
+	PanelHeader
+	Border
+	BorderFocused
+	Text
+	TextMuted
+	Accent
+	AccentHover
+	AccentActive
+	AccentText
+	ControlBg
+	ControlHover
+	ControlActive
+	InputBg
+	SelectionBg
+	Success
+	Warning
+	Danger
+}
+
 /// Customizable UI palette and layout metrics for immediate-mode widgets.
 pub struct Theme {
 	pub background: Color
@@ -615,6 +639,33 @@ def Theme {
 		var t = self
 		t.fontScale = MaxI64(1, scale)
 		t
+	}
+
+	/// Resolves a semantic `ThemeRole` color directly from this theme (no allocation).
+
+	pub fun Color(self, role: ThemeRole) -> Color {
+		match role {
+			.Background => self.background
+			.Surface => self.surface
+			.SurfaceAlt => self.surfaceAlt
+			.PanelHeader => self.panelHeader
+			.Border => self.border
+			.BorderFocused => self.borderFocused
+			.Text => self.text
+			.TextMuted => self.textMuted
+			.Accent => self.accent
+			.AccentHover => self.accentHover
+			.AccentActive => self.accentActive
+			.AccentText => self.accentText
+			.ControlBg => self.controlBg
+			.ControlHover => self.controlHover
+			.ControlActive => self.controlActive
+			.InputBg => self.inputBg
+			.SelectionBg => self.selectionBg
+			.Success => self.success
+			.Warning => self.warning
+			.Danger => self.danger
+		}
 	}
 
 	/// Scaled single-line glyph height in logical pixels (7 * fontScale).
