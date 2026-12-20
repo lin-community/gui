@@ -725,6 +725,75 @@ fun TestThemeRolesMeasureCacheAndBufferReuse(t: ^testing.Test) {
 	t.Assert(measured.x > 0.0 && measured.y > 0.0)
 }
 
+@Test
+fun TestRetainedFrameDrawListAndSurfaceAliasSafety(t: ^testing.Test) {
+	// GU-1/GU-2 regression: returned DrawLists must remain valid across later frames.
+	let theme = Theme.Dark()
+	let bg = theme.background
+	let ui = UiContext.WithTheme(200.0, 120.0, theme)
+	ui.BeginFrame(GuiInput.New())
+	ui.FillBackground()
+	_ = ui.Label("First frame")
+	let frame1 = ui.EndFrame()
+	let frame1Len = frame1.Len()
+	t.Assert(frame1Len >= 2, "frame 1 records background and label")
+
+	// Render frame 1 before frame 2 so we have its expected pixel output.
+	var s1 = SoftwareSurface.NewFilled(200, 120, bg)
+	s1.Render(frame1)
+	let drawn1 = s1.CountNonBackgroundPixels(bg)
+	t.Assert(drawn1 > 0, "frame 1 renders non-background pixels")
+
+	ui.BeginFrame(GuiInput.New())
+	ui.FillBackground()
+	_ = ui.Label("Second frame")
+	_ = ui.Label("Extra content")
+	let frame2 = ui.EndFrame()
+	t.Equal(frame1.Len(), frame1Len)
+	t.Assert(frame1.Len() >= 2, "frame 1 snapshot survives frame 2 BeginFrame")
+	t.Assert(frame2.Len() >= 3, "frame 2 records its own commands")
+
+	// Both retained frames rasterize independently and correctly.
+	var s1Again = SoftwareSurface.NewFilled(200, 120, bg)
+	s1Again.Render(frame1)
+	t.Equal(s1Again.CountNonBackgroundPixels(bg), drawn1)
+	var s2 = SoftwareSurface.NewFilled(200, 120, bg)
+	s2.Render(frame2)
+	t.Assert(s2.CountNonBackgroundPixels(bg) > drawn1, "frame 2 has additional label pixels")
+
+	// DrawList accessor returns an independent snapshot, and Clone is deep.
+	let snapshot = ui.DrawList()
+	t.Equal(snapshot.Len(), frame2.Len())
+	var clone = frame2.Clone()
+	let frame2Len = frame2.Len()
+	clone.Clear()
+	t.Equal(clone.Len(), 0)
+	t.Equal(frame2.Len(), frame2Len)
+	t.Assert(snapshot.Len() >= 2)
+
+	// SoftwareSurface.Resize must not clear/mutate pixel storage shared by retained copies.
+	var orig = SoftwareSurface.NewFilled(4, 3, Color.Red())
+	orig.SetPixel(1, 1, Color.Green())
+	let retained = orig
+	var resized = orig
+	resized.Resize(5, 2, Color.Blue())
+	t.Equal(resized.Width(), 5)
+	t.Equal(resized.Height(), 2)
+	t.Assert(resized.GetPixel(0, 0) == Color.Blue())
+	t.Equal(retained.Width(), 4)
+	t.Equal(retained.Height(), 3)
+	t.Assert(retained.GetPixel(0, 0) == Color.Red(), "retained surface base pixel survives Resize")
+	t.Assert(retained.GetPixel(1, 1) == Color.Green(), "retained surface pixel survives Resize")
+	t.Assert(retained.CountNonBackgroundPixels(Color.Black()) == 12, "retained surface keeps all 12 pixels")
+
+	// Clone deep-copies pixels so Clear on the clone leaves the source intact.
+	var cloned = retained.Clone()
+	cloned.Clear(Color.White())
+	t.Assert(cloned.GetPixel(1, 1) == Color.White())
+	t.Assert(retained.GetPixel(1, 1) == Color.Green(), "Clear on clone does not touch source")
+	t.Assert(retained.GetPixel(0, 0) == Color.Red())
+}
+
 fun BuildBenchmarkUiScene(ui: UiContext) -> DrawList {
 	ui.BeginFrame(GuiInput.New().WithMousePos(40.0, 80.0))
 	ui.FillBackground()
