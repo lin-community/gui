@@ -1041,6 +1041,87 @@ fun TestDrawListCommandsSnapshotIsolation(t: ^testing.Test) {
 	t.Assert(ui.DrawList().Len() >= 1, "clearing commands copy does not corrupt context draw list")
 }
 
+@Test
+fun TestDraw2dReuseFontColorAndPpmExport(t: ^testing.Test) {
+	// Shared 5x7 font table/glyph lookup wrappers preserve gui public API and pixels.
+	t.Equal(FONT_5X7_WIDTH, 5)
+	t.Equal(FONT_5X7_HEIGHT, 7)
+	t.Equal(FONT_5X7_ADVANCE_X, 6)
+	t.Equal(FONT_5X7_ADVANCE_Y, 8)
+	t.Equal(Font5x7Glyph(b'A'), 0x0e_11_11_1f_11_11_11u64)
+	t.Equal(Font5x7Glyph(b' '), 0x00_00_00_00_00_00_00u64)
+	t.Equal(Font5x7Glyph(b'~'), 0x00_00_08_15_02_00_00u64)
+	t.Equal(Font5x7Glyph(0x01u8), Font5x7Glyph(b'?'))
+	t.Assert(Font5x7Pixel(b'A', 1, 0), "A top row lit")
+	t.Assert(!Font5x7Pixel(b'A', 0, 0), "A top-left dim")
+	t.Assert(Font5x7Pixel(b'A', 0, 1), "A second row left lit")
+	t.Assert(!Font5x7Pixel(b'A', 0, 7), "row out of range dim")
+	t.Assert(!Font5x7Pixel(b'A', -1, 0), "col out of range dim")
+
+	// Text measurement and rendered glyph pixels remain unchanged.
+	t.Equal(MeasureTextWidth("", 1), 0.0)
+	t.Equal(MeasureTextWidth("Hi", 1), 11.0)
+	t.Equal(MeasureTextWidth("Hi\nX", 1), 11.0)
+	t.Equal(MeasureTextWidth("Hi", 2), 22.0)
+	t.Equal(MeasureTextHeight("", 1), 0.0)
+	t.Equal(MeasureTextHeight("Hi", 1), 7.0)
+	t.Equal(MeasureTextHeight("Hi\nX", 1), 15.0)
+	t.Equal(MeasureTextHeight("Hi", 2), 14.0)
+	let mv = MeasureText("Hi", 2)
+	t.Assert(ApproxEq(mv.x, 22.0, 0.001) && ApproxEq(mv.y, 14.0, 0.001), "MeasureText wrapper")
+	t.Equal(Font5x7Pixel(b'A', 1, 0), true)
+
+	var fontSurf = SoftwareSurface.NewFilled(12, 10, Color.Black())
+	fontSurf.DrawText(Vec2.New(1.0, 1.0), "A", Color.White(), 1)
+	t.Assert(fontSurf.GetPixel(2, 1) == Color.White(), "A glyph pixel drawn at +1,+1")
+	t.Assert(fontSurf.GetPixel(1, 1) == Color.Black(), "A glyph dim pixel untouched")
+	t.Assert(fontSurf.GetPixel(1, 2) == Color.White(), "A second row left drawn")
+	t.Assert(fontSurf.GetPixel(3, 4) == Color.White(), "A crossbar drawn")
+	t.Assert(fontSurf.GetPixel(2, 2) == Color.Black(), "A interior dim")
+
+	// Color pack/unpack and Porter-Duff alpha blend conversions via shared draw2d helpers.
+	let c = Color.FromU32(0x11223344u32)
+	t.Assert(c.r == 0x11u8 && c.g == 0x22u8 && c.b == 0x33u8 && c.a == 0x44u8, "FromU32 channels")
+	t.Equal(Color.Rgba(0xdeu8, 0xadu8, 0xbeu8, 0xefu8).ToU32(), 0xdeadbeefu32)
+	t.Equal(Color.FromU32(c.ToU32()), c)
+	let dstOpaque = Color.Rgba(0u8, 0u8, 200u8, 255u8)
+	let srcHalf = Color.Rgba(200u8, 0u8, 0u8, 128u8)
+	t.Assert(Color.AlphaBlend(dstOpaque, srcHalf) == Color.Rgba(100u8, 0u8, 100u8, 255u8), "Half alpha over opaque")
+	let dstSemi = Color.Rgba(10u8, 20u8, 30u8, 128u8)
+	let srcSemi = Color.Rgba(200u8, 100u8, 50u8, 128u8)
+	t.Assert(Color.AlphaBlend(dstSemi, srcSemi) == Color.Rgba(137u8, 73u8, 43u8, 192u8), "Half alpha over half alpha")
+	let srcZero = Color.Rgba(200u8, 100u8, 50u8, 0u8)
+	t.Assert(Color.AlphaBlend(dstSemi, srcZero) == dstSemi, "Transparent src preserves dst")
+	let dstZero = Color.Rgba(10u8, 20u8, 30u8, 0u8)
+	t.Assert(Color.AlphaBlend(dstZero, srcSemi) == srcSemi, "Transparent dst becomes src")
+	t.Assert(Color.AlphaBlend(dstOpaque, Color.Rgb(1u8, 2u8, 3u8)) == Color.Rgb(1u8, 2u8, 3u8), "Opaque src replaces dst")
+
+	// Netpbm P3/P6 export via shared draw2d SurfaceRgba exporters keeps exact bytes.
+	var ppmSurf = SoftwareSurface.NewFilled(2, 1, Color.Rgb(10u8, 20u8, 30u8))
+	ppmSurf.SetPixel(1, 0, Color.Rgb(40u8, 50u8, 60u8))
+	t.Assert(ppmSurf.ToPpmP3() == "P3\n2 1\n255\n10 20 30 40 50 60\n", "PPM P3 exact bytes")
+	let p6 = ppmSurf.ToPpmP6()
+	let expectedP6: List[U8] = [80, 54, 10, 50, 32, 49, 10, 50, 53, 53, 10, 10, 20, 30, 40, 50, 60]
+	t.Equal(p6.Len(), expectedP6.Len())
+	var k = 0
+	for k < expectedP6.Len() {
+		t.Equal(p6[k], expectedP6[k])
+		k += 1
+	}
+
+	// Empty surface PPM headers remain valid after adapter conversion.
+	var emptySurf = SoftwareSurface.NewFilled(0, 0, Color.Black())
+	t.Assert(emptySurf.ToPpmP3() == "P3\n0 0\n255\n", "Empty PPM P3 header")
+	let emptyP6 = emptySurf.ToPpmP6()
+	let expectedEmptyP6: List[U8] = [80, 54, 10, 48, 32, 48, 10, 50, 53, 53, 10]
+	t.Equal(emptyP6.Len(), expectedEmptyP6.Len())
+	var e = 0
+	for e < expectedEmptyP6.Len() {
+		t.Equal(emptyP6[e], expectedEmptyP6[e])
+		e += 1
+	}
+}
+
 fun BuildBenchmarkUiScene(ui: UiContext) -> DrawList {
 	ui.BeginFrame(GuiInput.New().WithMousePos(40.0, 80.0))
 	ui.FillBackground()

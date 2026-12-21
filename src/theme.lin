@@ -1,6 +1,8 @@
 //! Geometry primitives (`Vec2`, `Rect`, `EdgeInsets`), `Color` (RGBA8 + Porter-Duff alpha blend + hex parsing),
 //! and customizable `Theme` presets (`Dark` / `Light`) for the pure-Lin `gui` library.
 
+import draw2d
+
 // --- Internal Numeric Helpers ---
 
 fun MinF64(a: F64, b: F64) -> F64 {
@@ -323,29 +325,21 @@ def Color {
 		}
 	}
 
-	/// Unpacks a `0xRRGGBBAA` 32-bit integer into `Color`.
+	/// Unpacks a `0xRRGGBBAA` 32-bit integer into `Color` via shared `draw2d` channel helpers.
 
 	pub fun FromU32(packed: U32) -> Color {
-		let r = (packed >> 24u32 & 0xffu32) as U8
-		let g = (packed >> 16u32 & 0xffu32) as U8
-		let b = (packed >> 8u32 & 0xffu32) as U8
-		let a = (packed & 0xffu32) as U8
 		Color{
-			r: r
-			g: g
-			b: b
-			a: a
+			r: draw2d.RgbaToR(packed)
+			g: draw2d.RgbaToG(packed)
+			b: draw2d.RgbaToB(packed)
+			a: draw2d.RgbaToA(packed)
 		}
 	}
 
-	/// Packs this color into `0xRRGGBBAA`.
+	/// Packs this color into `0xRRGGBBAA` via the shared `draw2d` RGBA packer.
 
 	pub fun ToU32(self) -> U32 {
-		let r = self.r as U32
-		let g = self.g as U32
-		let b = self.b as U32
-		let a = self.a as U32
-		r << 24u32 | g << 16u32 | b << 8u32 | a
+		draw2d.Rgba(self.r as I64, self.g as I64, self.b as I64, self.a as I64)
 	}
 
 	/// Returns a copy with alpha replaced by `a`.
@@ -423,35 +417,10 @@ def Color {
 		.None
 	}
 
-	/// Straight-alpha Porter-Duff `src` over `dst` blend.
+	/// Straight-alpha Porter-Duff `src` over `dst` blend delegating to shared `draw2d.AlphaBlendRgba`.
 
 	pub fun AlphaBlend(dst: Color, src: Color) -> Color {
-		let sa = src.a as I64
-		if sa <= 0 { return dst }
-		if sa >= 255 { return src }
-		let da = dst.a as I64
-		if da <= 0 { return src }
-		let sr = src.r as I64
-		let sg = src.g as I64
-		let sb = src.b as I64
-		let dr = dst.r as I64
-		let dg = dst.g as I64
-		let db = dst.b as I64
-		let invSa = 255 - sa
-		if da >= 255 {
-			let r = (sr * sa + dr * invSa + 127) / 255
-			let g = (sg * sa + dg * invSa + 127) / 255
-			let b = (sb * sa + db * invSa + 127) / 255
-			return Color.Rgba(ClampI64(r, 0, 255) as U8, ClampI64(g, 0, 255) as U8, ClampI64(b, 0, 255) as U8, 255u8)
-		}
-		let outA255 = sa * 255 + da * invSa
-		if outA255 <= 0 { return Color.Transparent() }
-		let half = outA255 >> 1
-		let r = (sr * sa * 255 + dr * da * invSa + half) / outA255
-		let g = (sg * sa * 255 + dg * da * invSa + half) / outA255
-		let b = (sb * sa * 255 + db * da * invSa + half) / outA255
-		let a = (outA255 + 127) / 255
-		Color.Rgba(ClampI64(r, 0, 255) as U8, ClampI64(g, 0, 255) as U8, ClampI64(b, 0, 255) as U8, ClampI64(a, 0, 255) as U8)
+		Color.FromU32(draw2d.AlphaBlendRgba(dst.ToU32(), src.ToU32()))
 	}
 
 	/// Blends `self` (foreground) over `dst` (background).

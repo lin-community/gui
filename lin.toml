@@ -8,3 +8,4 @@ description_zh = "纯 Lin 渲染器无关的即时模式跨平台 GUI 库，内�
 license = "Apache-2.0"
 
 [dependencies]
+"lin-community/draw2d" = "0.1.3"

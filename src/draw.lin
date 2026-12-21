@@ -2,10 +2,12 @@
 //! and pure-Lin RGBA8888 `SoftwareSurface` rasterizer with scissor clipping, alpha blending,
 //! and Netpbm PPM (`P3` / `P6`) export.
 
-pub const FONT_5X7_WIDTH: I64 = 5
-pub const FONT_5X7_HEIGHT: I64 = 7
-pub const FONT_5X7_ADVANCE_X: I64 = 6
-pub const FONT_5X7_ADVANCE_Y: I64 = 8
+import draw2d
+
+pub const FONT_5X7_WIDTH: I64 = draw2d.FONT_5X7_WIDTH
+pub const FONT_5X7_HEIGHT: I64 = draw2d.FONT_5X7_HEIGHT
+pub const FONT_5X7_ADVANCE_X: I64 = draw2d.FONT_5X7_ADVANCE_X
+pub const FONT_5X7_ADVANCE_Y: I64 = draw2d.FONT_5X7_ADVANCE_Y
 const MAX_TEXT_MEASURE_CACHE: I64 = 1024
 
 // --- Renderer-Agnostic Draw Commands ---
@@ -177,116 +179,14 @@ def DrawList {
 
 // --- Built-In 5x7 ASCII Bitmap Font ---
 
-/// Packed 5x7 glyph bitmap for printable ASCII (`0x20..=0x7E`).
-/// Each row `0..7` (top to bottom) occupies 8 bits (`(6 - row) * 8`), bits `4..0` = columns `0..5` (MSB left).
+/// Packed 5x7 glyph bitmap for printable ASCII (`0x20..=0x7E`) via shared `draw2d` font table.
 pub fun Font5x7Glyph(ch: U8) -> U64 {
-	let c = if ch >= 0x20u8 && ch <= 0x7eu8 { ch } else { b'?' }
-	match c {
-		b' ' => 0x00_00_00_00_00_00_00u64
-		b'!' => 0x04_04_04_04_04_00_04u64
-		b'"' => 0x0a_0a_0a_00_00_00_00u64
-		b'#' => 0x0a_0a_1f_0a_1f_0a_0au64
-		b'$' => 0x04_0f_14_0e_05_1e_04u64
-		b'%' => 0x18_19_02_04_08_13_03u64
-		b'&' => 0x0c_12_14_08_15_12_0du64
-		b'\'' => 0x04_04_08_00_00_00_00u64
-		b'(' => 0x02_04_08_08_08_04_02u64
-		b')' => 0x08_04_02_02_02_04_08u64
-		b'*' => 0x00_04_15_0e_15_04_00u64
-		b'+' => 0x00_04_04_1f_04_04_00u64
-		b',' => 0x00_00_00_00_06_04_08u64
-		b'-' => 0x00_00_00_1f_00_00_00u64
-		b'.' => 0x00_00_00_00_00_06_06u64
-		b'/' => 0x01_02_02_04_08_08_10u64
-		b'0' => 0x0e_11_13_15_19_11_0eu64
-		b'1' => 0x04_0c_04_04_04_04_0eu64
-		b'2' => 0x0e_11_01_06_08_10_1fu64
-		b'3' => 0x1f_02_04_06_01_11_0eu64
-		b'4' => 0x02_06_0a_12_1f_02_02u64
-		b'5' => 0x1f_10_1e_01_01_11_0eu64
-		b'6' => 0x06_08_10_1e_11_11_0eu64
-		b'7' => 0x1f_01_02_04_08_08_08u64
-		b'8' => 0x0e_11_11_0e_11_11_0eu64
-		b'9' => 0x0e_11_11_0f_01_02_0cu64
-		b':' => 0x00_06_06_00_06_06_00u64
-		b';' => 0x00_06_06_00_06_04_08u64
-		b'<' => 0x02_04_08_10_08_04_02u64
-		b'=' => 0x00_00_1f_00_1f_00_00u64
-		b'>' => 0x08_04_02_01_02_04_08u64
-		b'?' => 0x0e_11_01_02_04_00_04u64
-		b'@' => 0x0e_11_17_15_17_10_0eu64
-		b'A' => 0x0e_11_11_1f_11_11_11u64
-		b'B' => 0x1e_11_11_1e_11_11_1eu64
-		b'C' => 0x0e_11_10_10_10_11_0eu64
-		b'D' => 0x1c_12_11_11_11_12_1cu64
-		b'E' => 0x1f_10_10_1e_10_10_1fu64
-		b'F' => 0x1f_10_10_1e_10_10_10u64
-		b'G' => 0x0e_11_10_17_11_11_0fu64
-		b'H' => 0x11_11_11_1f_11_11_11u64
-		b'I' => 0x0e_04_04_04_04_04_0eu64
-		b'J' => 0x07_02_02_02_02_12_0cu64
-		b'K' => 0x11_12_14_18_14_12_11u64
-		b'L' => 0x10_10_10_10_10_10_1fu64
-		b'M' => 0x11_1b_15_15_11_11_11u64
-		b'N' => 0x11_19_15_13_11_11_11u64
-		b'O' => 0x0e_11_11_11_11_11_0eu64
-		b'P' => 0x1e_11_11_1e_10_10_10u64
-		b'Q' => 0x0e_11_11_11_15_12_0du64
-		b'R' => 0x1e_11_11_1e_14_12_11u64
-		b'S' => 0x0f_10_10_0e_01_01_1eu64
-		b'T' => 0x1f_04_04_04_04_04_04u64
-		b'U' => 0x11_11_11_11_11_11_0eu64
-		b'V' => 0x11_11_11_11_11_0a_04u64
-		b'W' => 0x11_11_11_15_15_1b_11u64
-		b'X' => 0x11_11_0a_04_0a_11_11u64
-		b'Y' => 0x11_11_0a_04_04_04_04u64
-		b'Z' => 0x1f_01_02_04_08_10_1fu64
-		b'[' => 0x0e_08_08_08_08_08_0eu64
-		b'\\' => 0x10_08_08_04_02_02_01u64
-		b']' => 0x0e_02_02_02_02_02_0eu64
-		b'^' => 0x04_0a_11_00_00_00_00u64
-		b'_' => 0x00_00_00_00_00_00_1fu64
-		b'`' => 0x08_04_02_00_00_00_00u64
-		b'a' => 0x00_00_0e_01_0f_11_0fu64
-		b'b' => 0x10_10_1e_11_11_11_1eu64
-		b'c' => 0x00_00_0e_11_10_11_0eu64
-		b'd' => 0x01_01_0f_11_11_11_0fu64
-		b'e' => 0x00_00_0e_11_1f_10_0eu64
-		b'f' => 0x06_09_08_1c_08_08_08u64
-		b'g' => 0x00_00_0f_11_0f_01_0eu64
-		b'h' => 0x10_10_1e_11_11_11_11u64
-		b'i' => 0x04_00_0c_04_04_04_0eu64
-		b'j' => 0x02_00_06_02_02_12_0cu64
-		b'k' => 0x10_10_12_14_18_14_12u64
-		b'l' => 0x0c_04_04_04_04_04_0eu64
-		b'm' => 0x00_00_1a_15_15_11_11u64
-		b'n' => 0x00_00_1e_11_11_11_11u64
-		b'o' => 0x00_00_0e_11_11_11_0eu64
-		b'p' => 0x00_00_1e_11_1e_10_10u64
-		b'q' => 0x00_00_0f_11_0f_01_01u64
-		b'r' => 0x00_00_16_19_10_10_10u64
-		b's' => 0x00_00_0f_10_0e_01_1eu64
-		b't' => 0x08_08_1c_08_08_09_06u64
-		b'u' => 0x00_00_11_11_11_13_0du64
-		b'v' => 0x00_00_11_11_11_0a_04u64
-		b'w' => 0x00_00_11_11_15_15_0au64
-		b'x' => 0x00_00_11_0a_04_0a_11u64
-		b'y' => 0x00_00_11_11_0f_01_0eu64
-		b'z' => 0x00_00_1f_02_04_08_1fu64
-		b'{' => 0x02_04_04_08_04_04_02u64
-		b'|' => 0x04_04_04_04_04_04_04u64
-		b'}' => 0x08_04_04_02_04_04_08u64
-		b'~' => 0x00_00_08_15_02_00_00u64
-		_ => 0x0e_11_01_02_04_00_04u64
-	}
+	draw2d.Font5x7Glyph(ch)
 }
 
 /// Returns `true` if glyph pixel `(col, row)` (`0 <= col < 5`, `0 <= row < 7`) is lit.
 pub fun Font5x7Pixel(ch: U8, col: I64, row: I64) -> Bool {
-	if col < 0 || col >= 5 || row < 0 || row >= 7 { return false }
-	let g = Font5x7Glyph(ch)
-	let shift = ((6 - row) * 8 + (4 - col)) as U64
-	g >> shift & 1u64 != 0u64
+	draw2d.Font5x7Pixel(ch, col, row)
 }
 
 /// Measures the pixel width of single- or multi-line `text` at integer `scale >= 1`.
@@ -316,16 +216,7 @@ pub fun MeasureTextWidth(text: String, scale: I64) -> F64 {
 
 /// Measures the pixel height of single- or multi-line `text` at integer `scale >= 1`.
 pub fun MeasureTextHeight(text: String, scale: I64) -> F64 {
-	if scale <= 0 || text.Len() == 0 { return 0.0 }
-	var lines = 1
-	var i = 0
-	for i < text.Len() {
-		if text.ByteAt(i) == b'\n' {
-			lines += 1
-		}
-		i += 1
-	}
-	((lines - 1) * FONT_5X7_ADVANCE_Y * scale + FONT_5X7_HEIGHT * scale) as F64
+	draw2d.TextHeight(text, scale) as F64
 }
 
 /// Measures `(width, height)` of `text` at integer `scale >= 1`.
@@ -825,53 +716,28 @@ def SoftwareSurface {
 		count
 	}
 
-	/// Exports the RGB channels to Netpbm ASCII PPM (`P3`) format.
+	/// Exports the RGB channels to Netpbm ASCII PPM (`P3`) format via shared `draw2d` exporter.
 
 	pub fun ToPpmP3(self) -> String {
-		let sb = StringBuilder.New()
-		sb.Append("P3\n")
-		sb.Append(I64ToString(self.width))
-		sb.Append(" ")
-		sb.Append(I64ToString(self.height))
-		sb.Append("\n255\n")
-		var y = 0
-		for y < self.height {
-			var x = 0
-			for x < self.width {
-				let c = self.GetPixel(x, y)
-				if x > 0 {
-					sb.Append(" ")
-				}
-				sb.Append(I64ToString(c.r as I64))
-				sb.Append(" ")
-				sb.Append(I64ToString(c.g as I64))
-				sb.Append(" ")
-				sb.Append(I64ToString(c.b as I64))
-				x += 1
-			}
-			sb.Append("\n")
-			y += 1
+		let px = self.pixels
+		let w = self.width
+		let h = self.height
+		fixed (px) {
+			let surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			draw2d.SurfaceRgbaToPpmP3(surf)
 		}
-		sb.Build()
 	}
 
-	/// Exports the RGB channels to Netpbm binary PPM (`P6`) raw bytes.
+	/// Exports the RGB channels to Netpbm binary PPM (`P6`) raw bytes via shared `draw2d` exporter.
 
 	pub fun ToPpmP6(self) -> List[U8] {
-		let header = "P6\n" + I64ToString(self.width) + " " + I64ToString(self.height) + "\n255\n"
+		let px = self.pixels
+		let w = self.width
+		let h = self.height
 		var out: List[U8] = []
-		var i = 0
-		for i < header.Len() {
-			out.Push(header.ByteAt(i))
-			i += 1
-		}
-		var p = 0
-		for p < self.pixels.Len() {
-			let c = Color.FromU32(self.pixels[p])
-			out.Push(c.r)
-			out.Push(c.g)
-			out.Push(c.b)
-			p += 1
+		fixed (px) {
+			let surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			draw2d.AppendSurfaceRgbaPpmP6(var out, surf)
 		}
 		out
 	}

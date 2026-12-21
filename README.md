@@ -1,8 +1,8 @@
 # gui
 
-Pure-Lin, zero-dependency, renderer-agnostic immediate-mode cross-platform GUI library for the [Lin](https://github.com/linlang-dev/lin) programming language.
+Pure-Lin, renderer-agnostic immediate-mode cross-platform GUI library for the [Lin](https://github.com/linlang-dev/lin) programming language.
 
-100% `[pure]` — zero FFI, zero GPU requirements, zero external dependencies. Works identically across native, `wasm32-wasi`, and `js` targets. Forward recorded `DrawList` commands to OpenGL, Vulkan, SDL3, Raylib, or HTML5 Canvas2D, or rasterize directly into RGBA pixels using the built-in `SoftwareSurface`.
+100% `[pure]` — zero FFI and zero GPU requirements. The only dependency is the pure-Lin `lin-community/draw2d` package, which provides the shared 5x7 bitmap font, RGBA color/alpha-blend helpers, and Netpbm PPM exporters. Works identically across native, `wasm32-wasi`, and `js` targets. Forward recorded `DrawList` commands to OpenGL, Vulkan, SDL3, Raylib, or HTML5 Canvas2D, or rasterize directly into RGBA pixels using the built-in `SoftwareSurface`.
 
 ## Features
 
@@ -16,12 +16,20 @@ Pure-Lin, zero-dependency, renderer-agnostic immediate-mode cross-platform GUI l
   - Dirty layout cache: unchanged frames replay cached layout operations/deltas without cloning op structs or flex spec lists per hit, automatically invalidating on viewport/size, theme layout-metric, and measured text changes (`InvalidateCache`, `CacheHits`, `CacheMisses`, `CacheInvalidations`).
 - **Renderer-Agnostic `DrawList` & Software Rasterizer (`src/draw.lin`)**:
   - `DrawCmd`: `FillRect`, `StrokeRect`, `FillRoundedRect`, `Line`, `Text`, `PushClip`, `PopClip`; `Commands()` returns a defensive snapshot and `Clone()` deep-copies a draw list.
-  - Built-in crisp 5x7 printable ASCII bitmap font (`Font5x7Glyph`, `MeasureText`).
-  - Pure-Lin RGBA8888 `SoftwareSurface` with scissor clip stack, alpha blending, and Netpbm PPM (`P3` / `P6`) export.
+  - Built-in crisp 5x7 printable ASCII bitmap font (`Font5x7Glyph`, `MeasureText`) sharing the `draw2d` glyph table.
+  - Pure-Lin RGBA8888 `SoftwareSurface` with scissor clip stack, alpha blending, and Netpbm PPM (`P3` / `P6`) export through `draw2d` exporters.
 - **Immediate-Mode Context & Full Widget Suite (`src/context.lin`, `src/widgets.lin`)**:
   - `GuiInput` (pointer, press/release transitions, scroll wheel, keyboard events, text input).
   - `UiContext` (`BeginFrame`/`EndFrame`, FNV-1a scoped widget IDs, hover/active/focus tracking, `Tab`/`Shift+Tab` focus cycling).
   - Widgets: `Label`, `MutedLabel`, `Heading`, `Separator`, `Button`, `PrimaryButton`, `Checkbox`, `RadioButton`, `Slider`, `ProgressBar`, `TextInput`, `Tabs`, `Panel`, `Card`, `ScrollArea`.
+
+## Dependencies
+
+| Package | Version | Pure | Reused for |
+| :--- | :--- | :--- | :--- |
+| `lin-community/draw2d` | `0.1.3` | yes | 5x7 font glyph table/lookup, RGBA pack/unpack and Porter-Duff alpha blend, Netpbm P3/P6 PPM exporters |
+
+`gui` keeps its own public API, theme/layout semantics, `DrawList` command stream, and floating-point `SoftwareSurface` rasterizer; shared helpers are wrapped transparently so all existing signatures and pixel output are preserved.
 
 ## Installation
 
