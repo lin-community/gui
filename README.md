@@ -27,7 +27,7 @@ Pure-Lin, renderer-agnostic immediate-mode cross-platform GUI library for the [L
 
 | Package | Version | Pure | Reused for |
 | :--- | :--- | :--- | :--- |
-| `lin-community/draw2d` | `0.1.3` | yes | 5x7 font glyph table/lookup, RGBA pack/unpack and Porter-Duff alpha blend, Netpbm P3/P6 PPM exporters |
+| `lin-community/draw2d` | `0.1.4` | yes | 5x7 font glyph table/lookup, RGBA pack/unpack and Porter-Duff alpha blend, Netpbm P3/P6 PPM exporters |
 
 `gui` keeps its own public API, theme/layout semantics, `DrawList` command stream, and floating-point `SoftwareSurface` rasterizer; shared helpers are wrapped transparently so all existing signatures and pixel output are preserved.
 
@@ -35,7 +35,7 @@ Pure-Lin, renderer-agnostic immediate-mode cross-platform GUI library for the [L
 
 ```toml
 [dependencies]
-"lin-community/gui" = "0.1.2"
+"lin-community/gui" = "0.1.3"
 ```
 
 ```bash
@@ -88,15 +88,15 @@ pub fun Main() -> I64 {
 lin bench . --samples 5 --format table
 ```
 
-Measured baseline (`lin 0.20.0-dev`, `aarch64-macos`, `--samples 7 --time 250ms`; medians vary by host):
+Measured baseline (`lin 0.20.2`, `aarch64-macos`, `--samples 5 --time 200ms`; medians vary by host):
 
 | Benchmark | Median | B/op | allocs/op |
 | :--- | ---: | ---: | ---: |
-| `BenchGuiLayoutReplayCached` | 31.8 us | 0 B | 0 |
-| `BenchGuiLayoutReplayUncached` | 52.2 us | 477 B | 10 |
-| `BenchGuiFrameBuild` | 87.4 us | 8.2 KB | 43 |
-| `BenchGuiFrameBuildUncached` | 84.6 us | 8.3 KB | 45 |
-| `BenchGuiSoftwareRaster` | 7.9 ms | 0 B | 0 |
+| `BenchGuiLayoutReplayCached` | 26.6 us | 0 B | 0 |
+| `BenchGuiLayoutReplayUncached` | 34.2 us | 489 B | 10 |
+| `BenchGuiFrameBuild` | 62.2 us | 8.2 KB | 43 |
+| `BenchGuiFrameBuildUncached` | 59.2 us | 8.3 KB | 45 |
+| `BenchGuiSoftwareRaster` | 4.6 ms | 0 B | 0 |
 
 ## License
 
