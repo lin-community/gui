@@ -776,7 +776,7 @@ def UiContext {
 		let st = self.state
 		self.PopId()
 		_ = st.layout.End()
-		let info = if st.activePanels.Len() > 0 { st.activePanels.Pop() } else { ActivePanelInfo{ outerRect: Rect.Zero(); pushedClip: false } }
+		let info = st.activePanels.Pop() ?? ActivePanelInfo{ outerRect: Rect.Zero(); pushedClip: false }
 		if info.pushedClip {
 			st.drawList.PopClip()
 		}
@@ -884,7 +884,7 @@ def UiContext {
 		let theme = st.theme
 		self.PopId()
 		let contentRect = st.layout.End()
-		let info = if st.activeScrolls.Len() > 0 { st.activeScrolls.Pop() } else { ActiveScrollInfo{ id: 0u64; viewport: Rect.Zero(); offset: Vec2.Zero() } }
+		let info = st.activeScrolls.Pop() ?? ActiveScrollInfo{ id: 0u64; viewport: Rect.Zero(); offset: Vec2.Zero() }
 
 		let contentHeight = contentRect.height + 8.0
 		let maxScrollY = MaxF64(0.0, contentHeight - info.viewport.height)
