@@ -35,7 +35,7 @@ Pure-Lin, renderer-agnostic immediate-mode cross-platform GUI library for the [L
 
 ```toml
 [dependencies]
-"lin-community/gui" = "0.1.3"
+"lin-community/gui" = "0.1.4"
 ```
 
 ```bash
