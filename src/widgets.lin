@@ -42,7 +42,7 @@ fun FormatDecimal1(v: F64) -> String {
 	let whole = tenths / 10
 	let frac = tenths % 10
 	let prefix = if neg && tenths > 0 { "-" } else { "" }
-	prefix + I64ToString(whole) + "." + I64ToString(frac)
+	prefix + whole.ToString() + "." + frac.ToString()
 }
 
 fun FilterPrintableAscii(s: String) -> String {
@@ -493,7 +493,7 @@ def UiContext {
 
 	pub fun ProgressBar(self, progress: F64) -> Rect {
 		let pct = RoundToI64(ClampF64(progress, 0.0, 1.0) * 100.0)
-		self.ProgressBarLabeled(progress, I64ToString(pct) + "%")
+		self.ProgressBarLabeled(progress, pct.ToString() + "%")
 	}
 
 	/// Progress bar with custom overlay `label` (pass `""` to omit label text).
@@ -678,7 +678,7 @@ def UiContext {
 		var i = 0
 		for i < count {
 			let tabRect = Rect.New(barRect.x + i as F64 * tabW, barRect.y, tabW, barRect.height)
-			let tabId = HashWidgetId(baseId, labels[i] + "#" + I64ToString(i))
+			let tabId = HashWidgetId(baseId, labels[i] + "#" + i.ToString())
 			self.RegisterFocusable(tabId)
 
 			let hovered = self.IsClippedHit(tabRect)

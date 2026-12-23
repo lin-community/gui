@@ -464,7 +464,7 @@ def UiContext {
 	/// Pushes an integer ID scope (useful inside loops).
 
 	pub fun PushIdInt(self, index: I64) {
-		self.PushId(I64ToString(index))
+		self.PushId(index.ToString())
 	}
 
 	/// Pops the innermost ID scope.

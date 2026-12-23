@@ -427,7 +427,7 @@ fun TestScrollAreaWheelClampingAndClippedHitTesting(t: ^testing.Test) {
 		var i = 0
 		for i < 8 {
 			ui.PushIdInt(i)
-			if ui.Button("Row " + I64ToString(i)) {
+			if ui.Button("Row " + i.ToString()) {
 				clickedIdx.value = i
 			}
 			ui.PopId()
@@ -446,7 +446,7 @@ fun TestScrollAreaWheelClampingAndClippedHitTesting(t: ^testing.Test) {
 		var i = 0
 		for i < 8 {
 			ui.PushIdInt(i)
-			if ui.Button("Row " + I64ToString(i)) {
+			if ui.Button("Row " + i.ToString()) {
 				clickedIdx.value = i
 			}
 			ui.PopId()
@@ -463,7 +463,7 @@ fun TestScrollAreaWheelClampingAndClippedHitTesting(t: ^testing.Test) {
 		var i = 0
 		for i < 8 {
 			ui.PushIdInt(i)
-			if ui.Button("Row " + I64ToString(i)) {
+			if ui.Button("Row " + i.ToString()) {
 				clickedIdx.value = i
 			}
 			ui.PopId()
@@ -479,7 +479,7 @@ fun TestScrollAreaWheelClampingAndClippedHitTesting(t: ^testing.Test) {
 		var i = 0
 		for i < 8 {
 			ui.PushIdInt(i)
-			_ = ui.Button("Row " + I64ToString(i))
+			_ = ui.Button("Row " + i.ToString())
 			ui.PopId()
 			i += 1
 		}
@@ -493,7 +493,7 @@ fun TestScrollAreaWheelClampingAndClippedHitTesting(t: ^testing.Test) {
 		var i = 0
 		for i < 8 {
 			ui.PushIdInt(i)
-			_ = ui.Button("Row " + I64ToString(i))
+			_ = ui.Button("Row " + i.ToString())
 			ui.PopId()
 			i += 1
 		}

@@ -239,7 +239,7 @@ def TextMeasureCache {
 	pub fun Measure(var self, text: String, scale: I64) -> Vec2 {
 		if scale <= 0 || text.Len() == 0 { return Vec2.Zero() }
 		if text.Len() > 128 { return MeasureText(text, scale) }
-		let key = I64ToString(scale) + ":" + text
+		let key = scale.ToString() + ":" + text
 		match self.entries.Get(key) {
 			.Some(v) => v
 			.None => {
