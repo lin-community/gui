@@ -1,0 +1,261 @@
+//! Layout container builders on `LayoutStack`: `VStack`, `HStack`, `Padding`,
+//! `Grid`, `FlexHStack`, `FlexVStack`, `Scroll`, and `Spacer`.
+
+def LayoutStack {
+	/// Pushes a vertical stack (`VStack`) inside the current container's remaining space (or next slot).
+	pub fun BeginVStack(var self, spacing: F64, align: Align) {
+		var op = NewLayoutOp(.BeginVStack)
+		op.f0 = spacing
+		op.align = align
+		match self.TryReplay(op) {
+			.Some(_) => return
+			.None => {}
+		}
+		let parentIdx = self.frames.Len() - 1
+		let clip = self.CurrentClip()
+		if self.ParentUsesPreallocatedSlots() {
+			let slot = self.AllocateCore(.Auto, self.AvailableWidth(), self.AvailableHeight())
+			var f = MakeFrame(.Stack, .Vertical, align, slot, clip, spacing)
+			f.allocatedInParent = true
+			self.frames.Push(f)
+		} else {
+			let rem = self.RemainingRect()
+			let f = MakeFrame(.Stack, .Vertical, align, rem, clip, spacing)
+			self.frames.Push(f)
+		}
+		self.RecordPushedFrame(op, parentIdx)
+	}
+
+	/// Pushes a vertical stack (`VStack`) occupying an explicit `bounds` rectangle.
+	pub fun BeginVStackIn(var self, bounds: Rect, spacing: F64, align: Align) {
+		var op = NewLayoutOp(.BeginVStackIn)
+		op.rect = bounds
+		op.f0 = spacing
+		op.align = align
+		match self.TryReplay(op) {
+			.Some(_) => return
+			.None => {}
+		}
+		let parentIdx = self.frames.Len() - 1
+		let clip = self.CurrentClip()
+		var f = MakeFrame(.Stack, .Vertical, align, bounds, clip, spacing)
+		f.allocatedInParent = true
+		self.frames.Push(f)
+		self.RecordPushedFrame(op, parentIdx)
+	}
+
+	/// Pushes a horizontal stack (`HStack`) inside the current container's remaining space (or next slot).
+	pub fun BeginHStack(var self, spacing: F64, align: Align) {
+		var op = NewLayoutOp(.BeginHStack)
+		op.f0 = spacing
+		op.align = align
+		match self.TryReplay(op) {
+			.Some(_) => return
+			.None => {}
+		}
+		let parentIdx = self.frames.Len() - 1
+		let clip = self.CurrentClip()
+		if self.ParentUsesPreallocatedSlots() {
+			let slot = self.AllocateCore(.Auto, self.AvailableWidth(), self.AvailableHeight())
+			var f = MakeFrame(.Stack, .Horizontal, align, slot, clip, spacing)
+			f.allocatedInParent = true
+			self.frames.Push(f)
+		} else {
+			let rem = self.RemainingRect()
+			let f = MakeFrame(.Stack, .Horizontal, align, rem, clip, spacing)
+			self.frames.Push(f)
+		}
+		self.RecordPushedFrame(op, parentIdx)
+	}
+
+	/// Pushes a horizontal stack (`HStack`) with an explicit row height (allocated in parent).
+	pub fun BeginHStackSized(var self, spacing: F64, align: Align, height: F64) {
+		var op = NewLayoutOp(.BeginHStackSized)
+		op.f0 = spacing
+		op.f1 = height
+		op.align = align
+		match self.TryReplay(op) {
+			.Some(_) => return
+			.None => {}
+		}
+		let parentIdx = self.frames.Len() - 1
+		let clip = self.CurrentClip()
+		let w = self.AvailableWidth()
+		let h = if height > 0.0 { height } else { self.AvailableHeight() }
+		let rect = self.AllocateCore(.Auto, w, h)
+		var f = MakeFrame(.Stack, .Horizontal, align, rect, clip, spacing)
+		f.allocatedInParent = true
+		self.frames.Push(f)
+		self.RecordPushedFrame(op, parentIdx)
+	}
+
+	/// Pushes a horizontal stack (`HStack`) occupying an explicit `bounds` rectangle.
+	pub fun BeginHStackIn(var self, bounds: Rect, spacing: F64, align: Align) {
+		var op = NewLayoutOp(.BeginHStackIn)
+		op.rect = bounds
+		op.f0 = spacing
+		op.align = align
+		match self.TryReplay(op) {
+			.Some(_) => return
+			.None => {}
+		}
+		let parentIdx = self.frames.Len() - 1
+		let clip = self.CurrentClip()
+		var f = MakeFrame(.Stack, .Horizontal, align, bounds, clip, spacing)
+		f.allocatedInParent = true
+		self.frames.Push(f)
+		self.RecordPushedFrame(op, parentIdx)
+	}
+
+	/// Pushes a padding container that insets the remaining bounds by `insets`.
+	pub fun BeginPadding(var self, insets: EdgeInsets) {
+		var op = NewLayoutOp(.BeginPadding)
+		op.insets = insets
+		match self.TryReplay(op) {
+			.Some(_) => return
+			.None => {}
+		}
+		let parentIdx = self.frames.Len() - 1
+		let clip = self.CurrentClip()
+		let parentSpacing = if parentIdx >= 0 { self.frames[parentIdx].spacing } else { 0.0 }
+		let parentAlign = if parentIdx >= 0 { self.frames[parentIdx].align } else { Align.Stretch }
+		if self.ParentUsesPreallocatedSlots() {
+			let slot = self.AllocateCore(.Auto, self.AvailableWidth(), self.AvailableHeight())
+			var f = MakeFrame(.Padding, .Vertical, parentAlign, slot.Inset(insets), clip, parentSpacing)
+			f.insets = insets
+			f.allocatedInParent = true
+			self.frames.Push(f)
+		} else {
+			let rem = self.RemainingRect()
+			var f = MakeFrame(.Padding, .Vertical, parentAlign, rem.Inset(insets), clip, parentSpacing)
+			f.insets = insets
+			self.frames.Push(f)
+		}
+		self.RecordPushedFrame(op, parentIdx)
+	}
+
+	/// Pushes a multi-column grid container (`columns >= 1`).
+	pub fun BeginGrid(var self, columns: I64, colSpacing: F64, rowSpacing: F64, rowHeight: F64) {
+		var op = NewLayoutOp(.BeginGrid)
+		op.columns = columns
+		op.f0 = colSpacing
+		op.f1 = rowSpacing
+		op.f2 = rowHeight
+		match self.TryReplay(op) {
+			.Some(_) => return
+			.None => {}
+		}
+		let parentIdx = self.frames.Len() - 1
+		let clip = self.CurrentClip()
+		let cols = MaxI64(1, columns)
+		let rem = self.RemainingRect()
+		var f = MakeFrame(.Grid, .Vertical, .Stretch, rem, clip, rowSpacing)
+		f.columns = cols
+		f.colSpacing = MaxF64(0.0, colSpacing)
+		f.rowSpacing = MaxF64(0.0, rowSpacing)
+		f.rowHeight = MaxF64(0.0, rowHeight)
+		self.frames.Push(f)
+		self.RecordPushedFrame(op, parentIdx)
+	}
+
+	/// Pushes a horizontal flex container whose children consume pre-solved `specs` widths.
+	pub fun BeginFlexHStack(var self, specs: List[SizeSpec], spacing: F64, align: Align, height: F64) {
+		var op = NewLayoutOp(.BeginFlexHStack)
+		op.specs = .Some(specs)
+		op.f0 = spacing
+		op.f1 = height
+		op.align = align
+		match self.TryReplay(op) {
+			.Some(_) => return
+			.None => {}
+		}
+		op.specs = .Some(CloneSizeSpecs(specs))
+		let parentIdx = self.frames.Len() - 1
+		let clip = self.CurrentClip()
+		let w = self.AvailableWidth()
+		let h = if height > 0.0 { height } else { self.AvailableHeight() }
+		let rect = self.AllocateCore(.Auto, w, h)
+		let emptyAuto: List[F64] = []
+		let solved = SolveFlexSizes(rect.width, spacing, specs, emptyAuto)
+		var f = MakeFrame(.FlexSlots, .Horizontal, align, rect, clip, spacing)
+		f.slotSizes = solved
+		f.allocatedInParent = true
+		self.frames.Push(f)
+		self.RecordPushedFrame(op, parentIdx)
+	}
+
+	/// Pushes a vertical flex container whose children consume pre-solved `specs` heights.
+	pub fun BeginFlexVStack(var self, specs: List[SizeSpec], spacing: F64, align: Align, width: F64) {
+		var op = NewLayoutOp(.BeginFlexVStack)
+		op.specs = .Some(specs)
+		op.f0 = spacing
+		op.f1 = width
+		op.align = align
+		match self.TryReplay(op) {
+			.Some(_) => return
+			.None => {}
+		}
+		op.specs = .Some(CloneSizeSpecs(specs))
+		let parentIdx = self.frames.Len() - 1
+		let clip = self.CurrentClip()
+		let w = if width > 0.0 { width } else { self.AvailableWidth() }
+		let h = self.AvailableHeight()
+		let rect = self.AllocateCore(.Auto, w, h)
+		let emptyAuto: List[F64] = []
+		let solved = SolveFlexSizes(rect.height, spacing, specs, emptyAuto)
+		var f = MakeFrame(.FlexSlots, .Vertical, align, rect, clip, spacing)
+		f.slotSizes = solved
+		f.allocatedInParent = true
+		self.frames.Push(f)
+		self.RecordPushedFrame(op, parentIdx)
+	}
+
+	/// Pushes a clipped scrollable viewport container with `scrollOffset`.
+	pub fun BeginScroll(var self, viewport: Rect, scrollOffset: Vec2, spacing: F64, align: Align) {
+		var op = NewLayoutOp(.BeginScroll)
+		op.rect = viewport
+		op.offset = scrollOffset
+		op.f0 = spacing
+		op.align = align
+		match self.TryReplay(op) {
+			.Some(_) => return
+			.None => {}
+		}
+		let parentIdx = self.frames.Len() - 1
+		let clip = self.CurrentClip().Intersect(viewport)
+		let virtualBounds = Rect.New(viewport.x - scrollOffset.x, viewport.y - scrollOffset.y, viewport.width, 1000000.0)
+		var f = MakeFrame(.Scroll, .Vertical, align, virtualBounds, clip, spacing)
+		f.viewport = viewport
+		f.scrollOffset = scrollOffset
+		f.allocatedInParent = true
+		self.frames.Push(f)
+		self.RecordPushedFrame(op, parentIdx)
+	}
+
+	/// Advances the current container's cursor along its main axis by `size`.
+	pub fun Spacer(var self, size: F64) {
+		var op = NewLayoutOp(.Spacer)
+		op.f0 = size
+		match self.TryReplay(op) {
+			.Some(_) => return
+			.None => {}
+		}
+		let idx = self.frames.Len() - 1
+		if idx >= 0 {
+			let s = MaxF64(0.0, size)
+			var f = self.frames[idx]
+			f.cursor += s
+			if f.cursor > f.contentMain {
+				f.contentMain = f.cursor
+			}
+			self.frames[idx] = f
+			var delta = NewLayoutDelta()
+			delta.parentIndex = idx
+			delta.parentAfter = .Some(f)
+			delta.mutateParent = true
+			self.RecordDeltaOp(op, delta)
+			return
+		}
+		self.RecordOp(op)
+	}
+}

@@ -1,0 +1,53 @@
+//! Pocket handheld HUD example demonstrating `gui@0.2.0` with HiDPI `dpiScale`,
+//! `draw2d@0.2.0` SDF anti-aliased rounded rects/lines, and `RenderWithGlyphBlitter`.
+
+import draw2d
+import gui
+
+pub fun Main() -> I64 {
+	let logicalW = 320.0
+	let logicalH = 200.0
+	let dpiScale = 2.0
+
+	let theme = gui.Theme.Dark().WithCornerRadius(8.0)
+	let ui = gui.UiContext.WithTheme(logicalW, logicalH, theme)
+	var boost = true
+	var shield = 0.72
+	var activeTab = 0
+	let tabs: List[String] = ["HUD", "Map", "Log"]
+
+	ui.BeginFrame(gui.GuiInput.New())
+	ui.FillBackground()
+	ui.BeginPadding(gui.EdgeInsets.All(10.0))
+	ui.BeginPanel("POCKET HUD", 180.0)
+	activeTab = ui.Tabs("hud_tabs", tabs, activeTab)
+	_ = ui.ProgressBarLabeled(0.84, "BAT 84%")
+	boost = ui.Checkbox("Turbo Boost", boost)
+	shield = ui.Slider("Shield", shield, 0.0, 1.0)
+	if ui.PrimaryButton("Engage") {
+		Println("Engaged!")
+	}
+	_ = ui.EndPanel()
+	_ = ui.EndLayout()
+	let drawList = ui.EndFrame()
+
+	let physW = (logicalW * dpiScale) as I64
+	let physH = (logicalH * dpiScale) as I64
+	var surface = gui.SoftwareSurface.NewWithOptions(physW, physH, theme.background, gui.RenderOptions.WithDpiScale(dpiScale))
+
+	// Hook for external vector font rasterizers (e.g. `lin-community/font`); return `false`
+	// to fall back cleanly to the built-in 5x7 ASCII bitmap font.
+	surface.RenderWithGlyphBlitter(drawList, (var dst: draw2d.SurfaceRgba, x: I64, y: I64, text: String, color: U32, scale: I64) => {
+		_ = dst
+		_ = x
+		_ = y
+		_ = text
+		_ = color
+		_ = scale
+		false
+	})
+
+	let ppm = surface.ToPpmP6()
+	Println("Rendered Pocket HUD: ${physW}x${physH}, cmds=${drawList.Len()}, tab=${activeTab}, boost=${boost}, shield=${shield}, ppm=${ppm.Len()} bytes")
+	0
+}

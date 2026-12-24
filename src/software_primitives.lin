@@ -1,0 +1,221 @@
+//! `SoftwareSurface` primitive rasterizers: rounded rectangles and lines (delegating to
+//! `draw2d@0.2.0` SDF `*AA` primitives when `useAntiAliasing` is enabled, with legacy
+//! pixel-exact fallbacks) plus built-in 5x7 ASCII bitmap text rendering.
+
+import draw2d
+
+def SoftwareSurface {
+	/// Fills a rounded rectangle with clamped corner radius `radius`.
+	/// Uses `draw2d.SurfaceRgba.FillRoundedRectAA` when `useAntiAliasing` is enabled.
+	pub fun FillRoundedRect(var self, rect: Rect, radius: F64, color: Color) {
+		if rect.IsEmpty() || color.a == 0u8 { return }
+		let maxR = MinF64(rect.width * 0.5, rect.height * 0.5)
+		let r = ClampF64(radius, 0.0, maxR)
+		if r <= 0.0 {
+			self.FillRect(rect, color)
+			return
+		}
+		if self.useAntiAliasing {
+			self.FillRoundedRectAA(rect, r, color)
+			return
+		}
+		if r < 1.0 {
+			self.FillRect(rect, color)
+			return
+		}
+		self.FillRoundedRectAliased(rect, r, color)
+	}
+
+	fun FillRoundedRectAA(var self, rect: Rect, r: F64, color: Color) {
+		let c = RectToIntClip(self.ActiveClip(), self.width, self.height)
+		if c.x1 <= c.x0 || c.y1 <= c.y0 || self.width <= 0 || self.height <= 0 {
+			return
+		}
+		let px = self.pixels
+		let w = self.width
+		let h = self.height
+		if px.Len() < w * h { return }
+		let packed = color.ToU32()
+		fixed (px) {
+			// SAFETY: `px` is pinned by `fixed` and verified to hold at least `w * h` elements.
+			var surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			surf.SetClip(draw2d.ClipRect.New(c.x0, c.y0, c.x1 - c.x0, c.y1 - c.y0))
+			surf.FillRoundedRectAA(rect.x, rect.y, rect.width, rect.height, r, packed)
+		}
+	}
+
+	fun FillRoundedRectAliased(var self, rect: Rect, r: F64, color: Color) {
+		let clipped = self.ActiveClip().Intersect(rect)
+		let c = RectToIntClip(clipped, self.width, self.height)
+		if c.x1 <= c.x0 || c.y1 <= c.y0 { return }
+		let leftCenter = rect.x + r
+		let rightCenter = rect.Right() - r
+		let topCenter = rect.y + r
+		let bottomCenter = rect.Bottom() - r
+		let rSq = r * r
+		var y = c.y0
+		for y < c.y1 {
+			let py = y as F64 + 0.5
+			var x = c.x0
+			for x < c.x1 {
+				let px = x as F64 + 0.5
+				var inside = true
+				if px < leftCenter && py < topCenter {
+					let dx = leftCenter - px
+					let dy = topCenter - py
+					inside = dx * dx + dy * dy <= rSq
+				} else if px > rightCenter && py < topCenter {
+					let dx = px - rightCenter
+					let dy = topCenter - py
+					inside = dx * dx + dy * dy <= rSq
+				} else if px < leftCenter && py > bottomCenter {
+					let dx = leftCenter - px
+					let dy = py - bottomCenter
+					inside = dx * dx + dy * dy <= rSq
+				} else if px > rightCenter && py > bottomCenter {
+					let dx = px - rightCenter
+					let dy = py - bottomCenter
+					inside = dx * dx + dy * dy <= rSq
+				}
+				if inside {
+					self.BlendPixelUnchecked(x, y, color)
+				}
+				x += 1
+			}
+			y += 1
+		}
+	}
+
+	/// Draws a clipped line from `start` to `end` with pixel `thickness`.
+	/// Uses `draw2d.SurfaceRgba.DrawLineAA` when `useAntiAliasing` is enabled.
+	pub fun DrawLine(var self, start: Vec2, end: Vec2, color: Color, thickness: F64) {
+		if color.a == 0u8 || thickness <= 0.0 { return }
+		let clip = RectToIntClip(self.ActiveClip(), self.width, self.height)
+		if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 { return }
+		if self.useAntiAliasing {
+			self.DrawLineAA(start, end, color, thickness, clip)
+			return
+		}
+		self.DrawLineAliased(start, end, color, thickness, clip)
+	}
+
+	fun DrawLineAA(var self, start: Vec2, end: Vec2, color: Color, thickness: F64, clip: IntClip) {
+		if self.width <= 0 || self.height <= 0 { return }
+		let px = self.pixels
+		let w = self.width
+		let h = self.height
+		if px.Len() < w * h { return }
+		let packed = color.ToU32()
+		fixed (px) {
+			// SAFETY: `px` is pinned by `fixed` and verified to hold at least `w * h` elements.
+			var surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			surf.SetClip(draw2d.ClipRect.New(clip.x0, clip.y0, clip.x1 - clip.x0, clip.y1 - clip.y0))
+			surf.DrawLineAA(start.x, start.y, end.x, end.y, thickness, packed)
+		}
+	}
+
+	fun DrawLineAliased(var self, start: Vec2, end: Vec2, color: Color, thickness: F64, clip: IntClip) {
+		var x0 = RoundToI64(start.x)
+		var y0 = RoundToI64(start.y)
+		let x1 = RoundToI64(end.x)
+		let y1 = RoundToI64(end.y)
+		let dx = AbsI64(x1 - x0)
+		let sx = if x0 < x1 { 1 } else { -1 }
+		let dy = -AbsI64(y1 - y0)
+		let sy = if y0 < y1 { 1 } else { -1 }
+		var err = dx + dy
+		let thick = MaxI64(1, RoundToI64(thickness))
+		let half = thick / 2
+		for true {
+			if thick == 1 {
+				if x0 >= clip.x0 && x0 < clip.x1 && y0 >= clip.y0 && y0 < clip.y1 {
+					self.BlendPixelUnchecked(x0, y0, color)
+				}
+			} else {
+				var oy = -half
+				for oy < thick - half {
+					var ox = -half
+					for ox < thick - half {
+						let px = x0 + ox
+						let py = y0 + oy
+						if px >= clip.x0 && px < clip.x1 && py >= clip.y0 && py < clip.y1 {
+							self.BlendPixelUnchecked(px, py, color)
+						}
+						ox += 1
+					}
+					oy += 1
+				}
+			}
+			if x0 == x1 && y0 == y1 { break }
+			let e2 = 2 * err
+			if e2 >= dy {
+				err += dy
+				x0 += sx
+			}
+			if e2 <= dx {
+				err += dx
+				y0 += sy
+			}
+		}
+	}
+
+	/// Draws a single 5x7 ASCII glyph at `(x, y)` with integer `scale >= 1`.
+	pub fun DrawChar(var self, x: I64, y: I64, ch: U8, color: Color, scale: I64) {
+		if scale <= 0 || color.a == 0u8 { return }
+		let clip = RectToIntClip(self.ActiveClip(), self.width, self.height)
+		if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 { return }
+		let g = Font5x7Glyph(ch)
+		var row = 0
+		for row < 7 {
+			let rowBits = g >> ((6 - row) * 8) as U64 & 0x1fu64
+			if rowBits != 0u64 {
+				var col = 0
+				for col < 5 {
+					if rowBits >> (4 - col) as U64 & 1u64 != 0u64 {
+						let px0 = x + col * scale
+						let py0 = y + row * scale
+						var sy = 0
+						for sy < scale {
+							let py = py0 + sy
+							if py >= clip.y0 && py < clip.y1 {
+								var sx = 0
+								for sx < scale {
+									let px = px0 + sx
+									if px >= clip.x0 && px < clip.x1 {
+										self.BlendPixelUnchecked(px, py, color)
+									}
+									sx += 1
+								}
+							}
+							sy += 1
+						}
+					}
+					col += 1
+				}
+			}
+			row += 1
+		}
+	}
+
+	/// Draws single- or multi-line ASCII text using the built-in 5x7 bitmap font.
+	pub fun DrawText(var self, pos: Vec2, text: String, color: Color, scale: I64) {
+		if scale <= 0 || text.Len() == 0 || color.a == 0u8 { return }
+		let startX = RoundToI64(pos.x)
+		var curX = startX
+		var curY = RoundToI64(pos.y)
+		let advX = FONT_5X7_ADVANCE_X * scale
+		let advY = FONT_5X7_ADVANCE_Y * scale
+		var i = 0
+		for i < text.Len() {
+			let b = text.ByteAt(i)
+			if b == b'\n' {
+				curX = startX
+				curY += advY
+			} else if b != b'\r' {
+				self.DrawChar(curX, curY, b, color, scale)
+				curX += advX
+			}
+			i += 1
+		}
+	}
+}

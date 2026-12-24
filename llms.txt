@@ -1,0 +1,275 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src`
+Input event model (`GuiInput`, `Key`, `KeyEvent`), deterministic widget ID hashing,
+- `pub enum Key { None Tab Enter Space Escape Backspace Delete Left Right Up Down Home End }` — Logical keyboard keys supported for widget interaction and focus navigation.
+- `pub struct KeyEvent { pub key: Key pub shift: Bool pub ctrl: Bool pub alt: Bool }` — Keyboard press event with modifier flags.
+- `pub fun KeyEvent.New(key: Key) -> KeyEvent`
+- `pub fun KeyEvent.WithMods(key: Key, shift: Bool, ctrl: Bool, alt: Bool) -> KeyEvent`
+- `pub struct GuiInput { pub mousePos: Vec2 pub mouseDown: Bool pub mousePressed: Bool pub mouseReleased: Bool pub scrollDelta: Vec2 pub keysPressed: List[KeyEvent] pub textInput: String }` — Per-frame snapshot of pointer, scroll, keyboard, and text input fed into `UiContext.BeginFrame`.
+- `pub fun GuiInput.New() -> GuiInput` — Creates an empty input state with pointer at `(-1, -1)` so nothing is accidentally hovered.
+- `pub fun GuiInput.WithMouse(self, x: F64, y: F64, down: Bool) -> GuiInput` — Sets pointer position and primary button held state.
+- `pub fun GuiInput.WithMousePos(self, x: F64, y: F64) -> GuiInput` — Sets pointer position without changing button state.
+- `pub fun GuiInput.WithClick(self, x: F64, y: F64) -> GuiInput` — Explicitly marks a single-frame synthetic click (both press and release) at `(x, y)`.
+- `pub fun GuiInput.WithScroll(self, dx: F64, dy: F64) -> GuiInput` — Adds scroll wheel delta `(dx, dy)` in logical pixels (positive `dy` scrolls down).
+- `pub fun GuiInput.WithKey(self, key: Key) -> GuiInput` — Appends a key press event with no modifiers.
+- `pub fun GuiInput.WithKeyMod(self, key: Key, shift: Bool, ctrl: Bool, alt: Bool) -> GuiInput` — Appends a key press event with modifier flags.
+- `pub fun GuiInput.WithText(self, text: String) -> GuiInput` — Sets text typed during this frame.
+- `pub fun GuiInput.HasKey(self, key: Key) -> Bool` — Returns `true` if `key` was pressed this frame.
+- `pub fun GuiInput.HasTabForward(self) -> Bool` — Returns `true` if `Key.Tab` was pressed without Shift.
+- `pub fun GuiInput.HasTabBackward(self) -> Bool` — Returns `true` if `Shift+Tab` was pressed.
+- `pub fun HashWidgetId(seed: U64, label: String) -> U64` — Deterministically hashes `label` combined with `seed` into a non-zero 64-bit widget ID.
+- `pub struct UiContext { /* private fields */ }` — Immediate-mode cross-platform GUI context managing layout, input hit-testing,
+- `pub fun UiContext.New(width: F64, height: F64) -> UiContext` — Creates a new `UiContext` for a viewport of `(width, height)` using `Theme.Dark()`.
+- `pub fun UiContext.WithTheme(width: F64, height: F64, theme: Theme) -> UiContext` — Creates a new `UiContext` with a custom `Theme`.
+- `pub fun UiContext.BeginFrame(self, input: GuiInput)` — Begins a new UI frame with `input`, computing press/release transitions and handling Tab focus traversal.
+- `pub fun UiContext.BeginFrameWithTheme(self, input: GuiInput, theme: Theme)` — Begins a new UI frame with an explicit `theme`, updating context state without shared mutable globals.
+- `pub fun UiContext.MeasureText(self, text: String, scale: I64) -> Vec2` — Measures `text` at `scale` using the per-context bounded measurement cache.
+- `pub fun UiContext.EndFrame(self) -> DrawList` — Completes the current frame, updates persistent interaction state, and returns the recorded `DrawList`.
+- `pub fun UiContext.FillBackground(self)` — Emits a solid background fill covering the entire viewport using `theme.background`.
+- `pub fun UiContext.SetViewport(self, width: F64, height: F64)`
+- `pub fun UiContext.Viewport(self) -> Rect`
+- `pub fun UiContext.SetTheme(self, theme: Theme)`
+- `pub fun UiContext.Theme(self) -> Theme`
+- `pub fun UiContext.DrawList(self) -> DrawList`
+- `pub fun UiContext.FrameCount(self) -> I64`
+- `pub fun UiContext.HoveredId(self) -> U64`
+- `pub fun UiContext.ActiveId(self) -> U64`
+- `pub fun UiContext.FocusedId(self) -> U64`
+- `pub fun UiContext.SetFocus(self, id: U64)`
+- `pub fun UiContext.ClearFocus(self)`
+- `pub fun UiContext.Input(self) -> GuiInput`
+- `pub fun UiContext.MakeId(self, label: String) -> U64` — Computes a deterministic non-zero widget ID scoped by any active `PushId` scopes.
+- `pub fun UiContext.PushId(self, label: String)` — Pushes a string ID scope to disambiguate identically labeled widgets.
+- `pub fun UiContext.PushIdInt(self, index: I64)` — Pushes an integer ID scope (useful inside loops).
+- `pub fun UiContext.PopId(self)` — Pops the innermost ID scope.
+- `pub fun UiContext.RegisterFocusable(self, id: U64)` — Registers a widget ID as eligible for Tab keyboard focus cycling.
+- `pub fun UiContext.IsClippedHit(self, rect: Rect) -> Bool` — Returns `true` if the mouse pointer is inside `rect` and not clipped out by any active scissor rect.
+- `pub fun UiContext.GetScrollOffset(self, idLabel: String) -> Vec2` — Returns the persisted scroll offset for a `ScrollArea` widget ID.
+- `pub fun UiContext.SetScrollOffset(self, idLabel: String, offset: Vec2)` — Explicitly sets the scroll offset for a `ScrollArea` widget ID.
+- `pub fun UiContext.BeginVStack(self, spacing: F64, align: Align)`
+- `pub fun UiContext.BeginVStackDefault(self)`
+- `pub fun UiContext.BeginHStack(self, spacing: F64, align: Align)`
+- `pub fun UiContext.BeginHStackSized(self, spacing: F64, align: Align, height: F64)`
+- `pub fun UiContext.BeginPadding(self, insets: EdgeInsets)`
+- `pub fun UiContext.BeginGrid(self, columns: I64, colSpacing: F64, rowSpacing: F64, rowHeight: F64)`
+- `pub fun UiContext.BeginFlexHStack(self, specs: List[SizeSpec], spacing: F64, align: Align, height: F64)`
+- `pub fun UiContext.BeginFlexVStack(self, specs: List[SizeSpec], spacing: F64, align: Align, width: F64)`
+- `pub fun UiContext.Spacer(self, size: F64)`
+- `pub fun UiContext.EndLayout(self) -> Rect`
+- `pub fun UiContext.Allocate(self, mainSpec: SizeSpec, autoW: F64, autoH: F64) -> Rect`
+- `pub fun UiContext.AllocateRect(self, w: F64, h: F64) -> Rect`
+- `pub fun UiContext.AvailableWidth(self) -> F64`
+- `pub fun UiContext.AvailableHeight(self) -> F64`
+- `pub fun UiContext.InvalidateLayout(self)` — Marks cached layout results dirty so the next frame recomputes them.
+- `pub fun UiContext.IsLayoutCacheDirty(self) -> Bool` — Returns `true` if a layout cache invalidation is pending.
+- `pub fun UiContext.LayoutCacheHits(self) -> I64` — Number of layout operations replayed from cache in the most recent frame.
+- `pub fun UiContext.LayoutCacheMisses(self) -> I64` — Number of layout operations recomputed in the most recent frame.
+- `pub fun UiContext.LayoutCacheInvalidations(self) -> I64` — Number of layout cache invalidations in the most recent frame.
+- `pub const FONT_5X7_WIDTH: I64`
+- `pub const FONT_5X7_HEIGHT: I64`
+- `pub const FONT_5X7_ADVANCE_X: I64`
+- `pub const FONT_5X7_ADVANCE_Y: I64`
+- `pub enum DrawCmd { FillRect(Rect, Color) StrokeRect(Rect, Color, F64) FillRoundedRect(Rect, F64, Color) Line(Vec2, Vec2, Color, F64) Text(Vec2, String, Color, I64) PushClip(Rect) PopClip }` — Backend-agnostic 2D drawing primitive emitted by `UiContext` widgets.
+- `pub struct DrawList { /* private fields */ }` — Recorded sequence of `DrawCmd` primitives with balanced nested scissor clip tracking.
+- `pub fun DrawList.New() -> DrawList`
+- `pub fun DrawList.Clear(var self)`
+- `pub fun DrawList.Clone(self) -> DrawList` — Returns a deep snapshot of this draw list that remains valid after later
+- `pub fun DrawList.Len(self) -> I64`
+- `pub fun DrawList.Commands(self) -> List[DrawCmd]` — Returns an independent snapshot of the recorded commands. Mutating the returned
+- `pub fun DrawList.Get(self, index: I64) -> Option[DrawCmd]`
+- `pub fun DrawList.ClipDepth(self) -> I64`
+- `pub fun DrawList.CurrentClip(self) -> Option[Rect]`
+- `pub fun DrawList.FillRect(var self, rect: Rect, color: Color)`
+- `pub fun DrawList.StrokeRect(var self, rect: Rect, color: Color, thickness: F64)`
+- `pub fun DrawList.FillRoundedRect(var self, rect: Rect, radius: F64, color: Color)`
+- `pub fun DrawList.Line(var self, start: Vec2, end: Vec2, color: Color, thickness: F64)`
+- `pub fun DrawList.Text(var self, pos: Vec2, text: String, color: Color, scale: I64)`
+- `pub fun DrawList.PushClip(var self, rect: Rect)` — Pushes a scissor clip rectangle intersected with any active parent clip.
+- `pub fun DrawList.PopClip(var self)` — Pops the innermost scissor clip rectangle.
+- `pub fun Font5x7Glyph(ch: U8) -> U64` — Packed 5x7 glyph bitmap for printable ASCII (`0x20..=0x7E`) via shared `draw2d` font table.
+- `pub fun Font5x7Pixel(ch: U8, col: I64, row: I64) -> Bool` — Returns `true` if glyph pixel `(col, row)` (`0 <= col < 5`, `0 <= row < 7`) is lit.
+- `pub fun MeasureTextWidth(text: String, scale: I64) -> F64` — Measures the pixel width of single- or multi-line `text` at integer `scale >= 1`.
+- `pub fun MeasureTextHeight(text: String, scale: I64) -> F64` — Measures the pixel height of single- or multi-line `text` at integer `scale >= 1`.
+- `pub fun MeasureText(text: String, scale: I64) -> Vec2` — Measures `(width, height)` of `text` at integer `scale >= 1`.
+- `pub struct TextMeasureCache { /* private fields */ }` — Bounded cache of measured `(width, height)` text extents keyed by `scale:text`.
+- `pub fun TextMeasureCache.New() -> TextMeasureCache` — Creates an empty text measurement cache.
+- `pub fun TextMeasureCache.Measure(var self, text: String, scale: I64) -> Vec2` — Returns cached `(width, height)` for `text` at `scale`, measuring and storing on miss.
+- `pub fun TextMeasureCache.Len(self) -> I64` — Returns the number of cached measurements.
+- `pub fun TextMeasureCache.Clear(var self)` — Clears all cached measurements.
+- `pub struct Vec2 { pub x: F64 pub y: F64 }` — 2D floating-point vector or screen-space point.
+- `pub fun Vec2.New(x: F64, y: F64) -> Vec2`
+- `pub fun Vec2.Zero() -> Vec2`
+- `pub fun Vec2.Add(self, other: Vec2) -> Vec2`
+- `pub fun Vec2.Sub(self, other: Vec2) -> Vec2`
+- `pub fun Vec2.Scale(self, factor: F64) -> Vec2`
+- `pub struct EdgeInsets { pub top: F64 pub right: F64 pub bottom: F64 pub left: F64 }` — Padding or margin insets for all four edges of a rectangle.
+- `pub fun EdgeInsets.New(top: F64, right: F64, bottom: F64, left: F64) -> EdgeInsets`
+- `pub fun EdgeInsets.All(v: F64) -> EdgeInsets`
+- `pub fun EdgeInsets.Symmetric(horizontal: F64, vertical: F64) -> EdgeInsets`
+- `pub fun EdgeInsets.Zero() -> EdgeInsets`
+- `pub fun EdgeInsets.Horizontal(self) -> F64`
+- `pub fun EdgeInsets.Vertical(self) -> F64`
+- `pub struct Rect { pub x: F64 pub y: F64 pub width: F64 pub height: F64 }` — Axis-aligned 2D rectangle defined by top-left origin `(x, y)` and `(width, height)`.
+- `pub fun Rect.New(x: F64, y: F64, width: F64, height: F64) -> Rect`
+- `pub fun Rect.Zero() -> Rect`
+- `pub fun Rect.Right(self) -> F64`
+- `pub fun Rect.Bottom(self) -> F64`
+- `pub fun Rect.CenterX(self) -> F64`
+- `pub fun Rect.CenterY(self) -> F64`
+- `pub fun Rect.Center(self) -> Vec2`
+- `pub fun Rect.IsEmpty(self) -> Bool`
+- `pub fun Rect.ContainsXY(self, px: F64, py: F64) -> Bool`
+- `pub fun Rect.Contains(self, p: Vec2) -> Bool`
+- `pub fun Rect.Intersect(self, other: Rect) -> Rect` — Returns the intersection rectangle, or an empty `Rect` if disjoint.
+- `pub fun Rect.Inset(self, insets: EdgeInsets) -> Rect` — Shrinks the rectangle by `insets`, clamping dimensions to `>= 0`.
+- `pub fun Rect.Expand(self, amount: F64) -> Rect` — Expands all sides outward by `amount` (negative shrinks).
+- `pub fun Rect.Translate(self, dx: F64, dy: F64) -> Rect` — Returns a copy translated by `(dx, dy)`.
+- `pub fun LayoutStack.InvalidateCache(var self)` — Marks cached layout results dirty; the next `Reset` or operation recomputes the frame.
+- `pub fun LayoutStack.IsCacheDirty(self) -> Bool` — Returns `true` if an explicit invalidation is pending.
+- `pub fun LayoutStack.CacheHits(self) -> I64` — Number of layout operations replayed from cache in the most recent frame.
+- `pub fun LayoutStack.CacheMisses(self) -> I64` — Number of layout operations recomputed in the most recent frame.
+- `pub fun LayoutStack.CacheInvalidations(self) -> I64` — Number of cache invalidations (root/theme change or first divergence) in the most recent frame.
+- `pub fun LayoutStack.BeginVStack(var self, spacing: F64, align: Align)` — Pushes a vertical stack (`VStack`) inside the current container's remaining space (or next slot).
+- `pub fun LayoutStack.BeginVStackIn(var self, bounds: Rect, spacing: F64, align: Align)` — Pushes a vertical stack (`VStack`) occupying an explicit `bounds` rectangle.
+- `pub fun LayoutStack.BeginHStack(var self, spacing: F64, align: Align)` — Pushes a horizontal stack (`HStack`) inside the current container's remaining space (or next slot).
+- `pub fun LayoutStack.BeginHStackSized(var self, spacing: F64, align: Align, height: F64)` — Pushes a horizontal stack (`HStack`) with an explicit row height (allocated in parent).
+- `pub fun LayoutStack.BeginHStackIn(var self, bounds: Rect, spacing: F64, align: Align)` — Pushes a horizontal stack (`HStack`) occupying an explicit `bounds` rectangle.
+- `pub fun LayoutStack.BeginPadding(var self, insets: EdgeInsets)` — Pushes a padding container that insets the remaining bounds by `insets`.
+- `pub fun LayoutStack.BeginGrid(var self, columns: I64, colSpacing: F64, rowSpacing: F64, rowHeight: F64)` — Pushes a multi-column grid container (`columns >= 1`).
+- `pub fun LayoutStack.BeginFlexHStack(var self, specs: List[SizeSpec], spacing: F64, align: Align, height: F64)` — Pushes a horizontal flex container whose children consume pre-solved `specs` widths.
+- `pub fun LayoutStack.BeginFlexVStack(var self, specs: List[SizeSpec], spacing: F64, align: Align, width: F64)` — Pushes a vertical flex container whose children consume pre-solved `specs` heights.
+- `pub fun LayoutStack.BeginScroll(var self, viewport: Rect, scrollOffset: Vec2, spacing: F64, align: Align)` — Pushes a clipped scrollable viewport container with `scrollOffset`.
+- `pub fun LayoutStack.Spacer(var self, size: F64)` — Advances the current container's cursor along its main axis by `size`.
+- `pub enum LayoutDir { Vertical Horizontal }` — Primary axis direction of a stack container.
+- `pub enum Align { Start Center End Stretch }` — Cross-axis alignment inside a layout container.
+- `pub enum SizeSpec { Fixed(F64) Flex(F64) Auto }` — Size specification along a layout container's main axis.
+- `pub fun SolveFlexSizes(available: F64, spacing: F64, specs: List[SizeSpec], autoSizes: List[F64]) -> List[F64]` — Solves 1D layout sizes along an axis given `available` space, inter-item `spacing`,
+- `pub struct LayoutStack { /* private fields */ }` — Nested stack of active layout containers used by `UiContext` or standalone layout calculations.
+- `pub fun LayoutStack.New(rootBounds: Rect) -> LayoutStack` — Creates a new `LayoutStack` rooted at `rootBounds` with a default vertical stretch container.
+- `pub fun LayoutStack.Reset(var self, rootBounds: Rect)` — Resets the stack to a single root frame covering `rootBounds`.
+- `pub fun LayoutStack.Depth(self) -> I64` — Number of active frames on the stack (always `>= 1`).
+- `pub fun LayoutStack.CurrentBounds(self) -> Rect` — Bounds of the innermost active layout container.
+- `pub fun LayoutStack.CurrentClip(self) -> Rect` — Active clip rectangle intersected across all ancestor scroll/clipped containers.
+- `pub fun LayoutStack.CurrentDir(self) -> LayoutDir` — Direction of the innermost active container.
+- `pub fun LayoutStack.RemainingRect(self) -> Rect` — Remaining unallocated rectangle inside the current container.
+- `pub fun LayoutStack.AvailableWidth(self) -> F64` — Remaining available width inside the innermost container.
+- `pub fun LayoutStack.AvailableHeight(self) -> F64` — Remaining available height inside the innermost container.
+- `pub fun LayoutStack.Allocate(var self, mainSpec: SizeSpec, autoW: F64, autoH: F64) -> Rect` — Allocates a rectangle for a child widget with `mainSpec` and intrinsic `(autoW, autoH)`.
+- `pub fun LayoutStack.AllocateRect(var self, w: F64, h: F64) -> Rect` — Convenience helper to allocate a rectangle with intrinsic width `w` and height `h`.
+- `pub fun LayoutStack.End(var self) -> Rect` — Ends the innermost layout container, advances the parent cursor if not pre-allocated,
+- `pub fun SoftwareSurface.FillRoundedRect(var self, rect: Rect, radius: F64, color: Color)` — Fills a rounded rectangle with clamped corner radius `radius`.
+- `pub fun SoftwareSurface.DrawLine(var self, start: Vec2, end: Vec2, color: Color, thickness: F64)` — Draws a clipped line from `start` to `end` with pixel `thickness`.
+- `pub fun SoftwareSurface.DrawChar(var self, x: I64, y: I64, ch: U8, color: Color, scale: I64)` — Draws a single 5x7 ASCII glyph at `(x, y)` with integer `scale >= 1`.
+- `pub fun SoftwareSurface.DrawText(var self, pos: Vec2, text: String, color: Color, scale: I64)` — Draws single- or multi-line ASCII text using the built-in 5x7 bitmap font.
+- `pub struct RenderOptions { pub useAntiAliasing: Bool pub dpiScale: F64 }` — Configuration options controlling `SoftwareSurface` rasterization quality and HiDPI scaling.
+- `pub fun RenderOptions.Default() -> RenderOptions` — Default rendering options: SDF anti-aliasing enabled at `1.0` logical DPI scale.
+- `pub fun RenderOptions.New(useAntiAliasing: Bool, dpiScale: F64) -> RenderOptions` — Creates explicit rendering options (non-positive or NaN `dpiScale` defaults to `1.0`).
+- `pub fun RenderOptions.WithDpiScale(scale: F64) -> RenderOptions` — Creates anti-aliased rendering options at the given HiDPI scale (`1.25`, `1.5`, `2.0`, `3.0`, ...).
+- `pub struct SoftwareSurface { /* private fields */ }` — Pure-Lin RGBA8888 software framebuffer capable of rasterizing any `DrawList` on
+- `pub fun SoftwareSurface.New(width: I64, height: I64) -> SoftwareSurface` — Creates a transparent `width x height` RGBA surface.
+- `pub fun SoftwareSurface.NewFilled(width: I64, height: I64, color: Color) -> SoftwareSurface` — Creates a `width x height` RGBA surface initialized to `color` with AA enabled at `1.0x` DPI.
+- `pub fun SoftwareSurface.NewWithOptions(width: I64, height: I64, color: Color, options: RenderOptions) -> SoftwareSurface` — Creates a `width x height` RGBA surface initialized to `color` with explicit `RenderOptions`.
+- `pub fun SoftwareSurface.Resize(var self, width: I64, height: I64, color: Color)` — Resizes the surface to `width x height`, assigning fresh pixel storage so
+- `pub fun SoftwareSurface.Clone(self) -> SoftwareSurface` — Returns an independent copy of this surface (pixels, clip stack, and render options).
+- `pub fun SoftwareSurface.Width(self) -> I64`
+- `pub fun SoftwareSurface.Height(self) -> I64`
+- `pub fun SoftwareSurface.UseAntiAliasing(self) -> Bool`
+- `pub fun SoftwareSurface.SetUseAntiAliasing(var self, enabled: Bool)`
+- `pub fun SoftwareSurface.DpiScale(self) -> F64`
+- `pub fun SoftwareSurface.SetDpiScale(var self, scale: F64)`
+- `pub fun SoftwareSurface.Options(self) -> RenderOptions`
+- `pub fun SoftwareSurface.SetOptions(var self, options: RenderOptions)`
+- `pub fun SoftwareSurface.Clear(var self, color: Color)` — Clears the entire framebuffer (ignoring active clip stack) to `color`.
+- `pub fun SoftwareSurface.ActiveClip(self) -> Rect` — Returns the currently active scissor clip rectangle (or full surface bounds if empty).
+- `pub fun SoftwareSurface.PushClip(var self, rect: Rect)`
+- `pub fun SoftwareSurface.PopClip(var self)`
+- `pub fun SoftwareSurface.GetPixelU32(self, x: I64, y: I64) -> U32`
+- `pub fun SoftwareSurface.GetPixel(self, x: I64, y: I64) -> Color`
+- `pub fun SoftwareSurface.SetPixel(var self, x: I64, y: I64, color: Color)` — Alpha-blends a single pixel at `(x, y)` respecting the active scissor clip.
+- `pub fun SoftwareSurface.FillRect(var self, rect: Rect, color: Color)` — Fills an axis-aligned rectangle with Porter-Duff alpha blending and scissor clipping.
+- `pub fun SoftwareSurface.StrokeRect(var self, rect: Rect, color: Color, thickness: F64)` — Strokes the inner perimeter of `rect` with `thickness` pixels without corner double-blending.
+- `pub fun SoftwareSurface.Render(var self, drawList: DrawList)` — Executes all commands from `drawList` using this surface's current `RenderOptions`.
+- `pub fun SoftwareSurface.RenderWithOptions(var self, drawList: DrawList, options: RenderOptions)` — Executes all commands from `drawList` with explicit `RenderOptions`.
+- `pub fun SoftwareSurface.RenderWithGlyphBlitter(var self, list: DrawList, blitter: Func(var draw2d.SurfaceRgba,I64,I64,String,U32,I64)->Bool)` — Executes all commands from `list`, invoking `blitter(var surf, x, y, text, color, scale)`
+- `pub fun SoftwareSurface.CountNonBackgroundPixels(self, bg: Color) -> I64` — Counts pixels in the entire surface that do not equal `bg`.
+- `pub fun SoftwareSurface.CountNonBackgroundInRect(self, rect: Rect, bg: Color) -> I64` — Counts pixels inside `rect` that do not equal `bg`.
+- `pub fun SoftwareSurface.ToPpmP3(self) -> String` — Exports the RGB channels to Netpbm ASCII PPM (`P3`) format via shared `draw2d` exporter.
+- `pub fun SoftwareSurface.ToPpmP6(self) -> List[U8]` — Exports the RGB channels to Netpbm binary PPM (`P6`) raw bytes via shared `draw2d` exporter.
+- `pub struct Color { pub r: U8 pub g: U8 pub b: U8 pub a: U8 }` — 8-bit per channel RGBA color (`r, g, b, a` in `0..=255`).
+- `pub fun Color.Rgba(r: U8, g: U8, b: U8, a: U8) -> Color`
+- `pub fun Color.Rgb(r: U8, g: U8, b: U8) -> Color`
+- `pub fun Color.FromU32(packed: U32) -> Color` — Unpacks a `0xRRGGBBAA` 32-bit integer into `Color` via shared `draw2d` channel helpers.
+- `pub fun Color.ToU32(self) -> U32` — Packs this color into `0xRRGGBBAA` via the shared `draw2d` RGBA packer.
+- `pub fun Color.WithAlpha(self, a: U8) -> Color` — Returns a copy with alpha replaced by `a`.
+- `pub fun Color.Transparent() -> Color`
+- `pub fun Color.Black() -> Color`
+- `pub fun Color.White() -> Color`
+- `pub fun Color.Red() -> Color`
+- `pub fun Color.Green() -> Color`
+- `pub fun Color.Blue() -> Color`
+- `pub fun Color.Yellow() -> Color`
+- `pub fun Color.Cyan() -> Color`
+- `pub fun Color.Gray() -> Color`
+- `pub fun Color.ParseHex(hex: String) -> Option[Color]` — Parses CSS hex strings: `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` (with or without leading `#`).
+- `pub fun Color.AlphaBlend(dst: Color, src: Color) -> Color` — Straight-alpha Porter-Duff `src` over `dst` blend delegating to shared `draw2d.AlphaBlendRgba`.
+- `pub fun Color.BlendOver(self, dst: Color) -> Color` — Blends `self` (foreground) over `dst` (background).
+- `pub fun Color.Lerp(a: Color, b: Color, t: F64) -> Color` — Linearly interpolates between `a` and `b` with factor `t` clamped to `[0.0, 1.0]`.
+- `pub enum ThemeRole { Background Surface SurfaceAlt PanelHeader Border BorderFocused Text TextMuted Accent AccentHover AccentActive AccentText ControlBg ControlHover ControlActive InputBg SelectionBg Success Warning Danger }` — Named semantic color roles resolved from `Theme` without allocations.
+- `pub struct Theme { pub background: Color pub surface: Color pub surfaceAlt: Color pub panelHeader: Color pub border: Color pub borderFocused: Color pub text: Color pub textMuted: Color pub accent: Color pub accentHover: Color pub accentActive: Color pub accentText: Color pub controlBg: Color pub controlHover: Color pub controlActive: Color pub inputBg: Color pub selectionBg: Color pub success: Color pub warning: Color pub danger: Color pub spacing: F64 pub padding: F64 pub cornerRadius: F64 pub borderWidth: F64 pub fontScale: I64 pub itemHeight: F64 pub scrollbarWidth: F64 }` — Customizable UI palette and layout metrics for immediate-mode widgets.
+- `pub fun Theme.Dark() -> Theme` — High-contrast modern dark theme.
+- `pub fun Theme.Light() -> Theme` — Crisp daylight light theme.
+- `pub fun Theme.WithAccent(self, accent: Color) -> Theme` — Returns a copy of this theme with a customized accent color and derived hover/active shades.
+- `pub fun Theme.WithSpacing(self, spacing: F64) -> Theme` — Returns a copy with customized spacing (`>= 0`).
+- `pub fun Theme.WithPadding(self, padding: F64) -> Theme` — Returns a copy with customized container padding (`>= 0`).
+- `pub fun Theme.WithCornerRadius(self, radius: F64) -> Theme` — Returns a copy with customized corner radius (`>= 0`).
+- `pub fun Theme.WithFontScale(self, scale: I64) -> Theme` — Returns a copy with integer font scale (`>= 1`).
+- `pub fun Theme.Color(self, role: ThemeRole) -> Color` — Resolves a semantic `ThemeRole` color directly from this theme (no allocation).
+- `pub fun Theme.TextHeight(self) -> F64` — Scaled single-line glyph height in logical pixels (7 * fontScale).
+- `pub fun Theme.LineHeight(self) -> F64` — Scaled line advance in logical pixels (8 * fontScale).
+- `pub fun Theme.CharAdvance(self) -> F64` — Scaled monospace character horizontal advance in logical pixels (6 * fontScale).
+- `pub struct CheckboxResult { pub value: Bool pub changed: Bool pub rect: Rect }` — Extended return value for `CheckboxEx`.
+- `pub struct SliderResult { pub value: F64 pub changed: Bool pub rect: Rect }` — Extended return value for `SliderEx`.
+- `pub struct TextInputResult { pub value: String pub changed: Bool pub submitted: Bool pub cursor: I64 pub rect: Rect }` — Extended return value for `TextInputEx`.
+- `pub struct ScrollAreaState { pub offset: Vec2 pub contentHeight: F64 pub viewportHeight: F64 pub maxScrollY: F64 }` — Summary returned by `EndScrollArea` / `ScrollArea`.
+- `pub fun UiContext.Label(self, text: String) -> Rect` — Renders a single- or multi-line text label in the theme's primary text color.
+- `pub fun UiContext.MutedLabel(self, text: String) -> Rect` — Renders a text label using the theme's muted/secondary text color.
+- `pub fun UiContext.LabelColored(self, text: String, color: Color) -> Rect` — Renders a text label with an explicit `color`.
+- `pub fun UiContext.Heading(self, text: String) -> Rect` — Renders a prominent heading label (`fontScale + 1`).
+- `pub fun UiContext.Separator(self) -> Rect` — Renders a horizontal (in `VStack`) or vertical (in `HStack`) divider line.
+- `pub fun UiContext.Button(self, label: String) -> Bool` — Standard interactive button returning `true` on the frame it is clicked or keyboard-activated.
+- `pub fun UiContext.PrimaryButton(self, label: String) -> Bool` — Accent-styled primary action button returning `true` when clicked.
+- `pub fun UiContext.ButtonSized(self, label: String, width: F64, height: F64) -> Bool` — Interactive button with explicit `(width, height)` dimensions.
+- `pub fun UiContext.Checkbox(self, label: String, checked: Bool) -> Bool` — Interactive checkbox returning the updated `Bool` state (toggles when clicked or Space/Enter while focused).
+- `pub fun UiContext.CheckboxEx(self, label: String, checked: Bool) -> CheckboxResult` — Interactive checkbox returning updated value, `changed` flag, and layout `rect`.
+- `pub fun UiContext.RadioButton(self, label: String, selected: Bool) -> Bool` — Interactive radio button returning `true` when selected/activated by pointer or keyboard.
+- `pub fun UiContext.Slider(self, label: String, value: F64, minVal: F64, maxVal: F64) -> F64` — Continuous horizontal slider supporting pointer drag and keyboard arrow/Home/End keys.
+- `pub fun UiContext.SliderEx(self, label: String, value: F64, minVal: F64, maxVal: F64) -> SliderResult` — Extended horizontal slider returning updated value, `changed` flag, and layout `rect`.
+- `pub fun UiContext.ProgressBar(self, progress: F64) -> Rect` — Non-interactive horizontal progress bar for `progress` in `[0.0, 1.0]`.
+- `pub fun UiContext.ProgressBarLabeled(self, progress: F64, label: String) -> Rect` — Progress bar with custom overlay `label` (pass `""` to omit label text).
+- `pub fun UiContext.TextInput(self, idLabel: String, value: String, placeholder: String) -> String` — Single-line interactive text input with focus, cursor movement, typing, backspace, and placeholder.
+- `pub fun UiContext.TextInputEx(self, idLabel: String, value: String, placeholder: String) -> TextInputResult` — Extended text input returning updated string, `changed`, `submitted`, `cursor`, and `rect`.
+- `pub fun UiContext.Tabs(self, idLabel: String, labels: List[String], activeIndex: I64) -> I64` — Horizontal tab bar switcher returning the active tab index (`0 ..< labels.Len()`).
+- `pub fun UiContext.BeginPanel(self, title: String, height: F64)` — Begins a titled panel container (`height <= 0.0` fills remaining vertical space).
+- `pub fun UiContext.EndPanel(self) -> Rect` — Ends the innermost `BeginPanel` container and returns its outer bounding rectangle.
+- `pub fun UiContext.Panel(self, title: String, height: F64, body: Func()->Unit) -> Rect` — Scoped helper rendering `body` inside a titled `Panel`.
+- `pub fun UiContext.BeginCard(self, title: String, height: F64)` — Begins an elevated card container with optional `title` and inner padding.
+- `pub fun UiContext.EndCard(self) -> Rect` — Ends the innermost `BeginCard` container and returns its outer bounding rectangle.
+- `pub fun UiContext.Card(self, title: String, height: F64, body: Func()->Unit) -> Rect` — Scoped helper rendering `body` inside a `Card`.
+- `pub fun UiContext.BeginScrollArea(self, idLabel: String, height: F64) -> Vec2` — Begins a clipped scrollable vertical container responding to mouse wheel `scrollDelta`.
+- `pub fun UiContext.EndScrollArea(self) -> ScrollAreaState` — Ends the innermost `BeginScrollArea`, clamps stored scroll offset, draws a scrollbar if needed,
+- `pub fun UiContext.ScrollArea(self, idLabel: String, height: F64, body: Func()->Unit) -> ScrollAreaState` — Scoped helper rendering `body` inside a `ScrollArea`.
+

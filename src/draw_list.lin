@@ -1,0 +1,261 @@
+//! Renderer-agnostic `DrawList` / `DrawCmd` command stream and built-in 5x7 ASCII
+//! bitmap font metrics and measurement cache.
+
+import draw2d
+
+pub const FONT_5X7_WIDTH: I64 = draw2d.FONT_5X7_WIDTH
+pub const FONT_5X7_HEIGHT: I64 = draw2d.FONT_5X7_HEIGHT
+pub const FONT_5X7_ADVANCE_X: I64 = draw2d.FONT_5X7_ADVANCE_X
+pub const FONT_5X7_ADVANCE_Y: I64 = draw2d.FONT_5X7_ADVANCE_Y
+const MAX_TEXT_MEASURE_CACHE: I64 = 1024
+
+// --- Renderer-Agnostic Draw Commands ---
+
+/// Backend-agnostic 2D drawing primitive emitted by `UiContext` widgets.
+pub enum DrawCmd {
+	FillRect {
+		rect: Rect
+		color: Color
+	}
+	StrokeRect {
+		rect: Rect
+		color: Color
+		thickness: F64
+	}
+	FillRoundedRect {
+		rect: Rect
+		radius: F64
+		color: Color
+	}
+	Line {
+		start: Vec2
+		end: Vec2
+		color: Color
+		thickness: F64
+	}
+	Text {
+		pos: Vec2
+		text: String
+		color: Color
+		scale: I64
+	}
+	PushClip {
+		rect: Rect
+	}
+	PopClip
+}
+
+/// Recorded sequence of `DrawCmd` primitives with balanced nested scissor clip tracking.
+pub struct DrawList {
+	commands: List[DrawCmd]
+	clipStack: List[Rect]
+}
+
+def DrawList {
+	pub fun New() -> DrawList {
+		DrawList{ commands: []; clipStack: [] }
+	}
+
+	pub fun Clear(var self) {
+		self.commands.Clear()
+		self.clipStack.Clear()
+	}
+
+	/// Returns a deep snapshot of this draw list that remains valid after later
+	/// `Clear` calls or subsequent frames reuse the source buffers.
+	pub fun Clone(self) -> DrawList {
+		let cmds: List[DrawCmd] = []
+		var i = 0
+		for i < self.commands.Len() {
+			cmds.Push(self.commands[i])
+			i += 1
+		}
+		let clips: List[Rect] = []
+		var j = 0
+		for j < self.clipStack.Len() {
+			clips.Push(self.clipStack[j])
+			j += 1
+		}
+		DrawList{ commands: cmds; clipStack: clips }
+	}
+
+	pub fun Len(self) -> I64 {
+		self.commands.Len()
+	}
+
+	/// Returns an independent snapshot of the recorded commands. Mutating the returned
+	/// list does not affect this draw list; subsequent appends are not visible in it.
+	pub fun Commands(self) -> List[DrawCmd] {
+		let out: List[DrawCmd] = []
+		var i = 0
+		for i < self.commands.Len() {
+			out.Push(self.commands[i])
+			i += 1
+		}
+		out
+	}
+
+	/// Internal non-copying view used by package rasterizers on immutable draw lists.
+	fun CommandsView(self) -> List[DrawCmd] {
+		self.commands
+	}
+
+	pub fun Get(self, index: I64) -> ?DrawCmd {
+		if index < 0 || index >= self.commands.Len() { return .None }
+		.Some(self.commands[index])
+	}
+
+	pub fun ClipDepth(self) -> I64 {
+		self.clipStack.Len()
+	}
+
+	pub fun CurrentClip(self) -> ?Rect {
+		let n = self.clipStack.Len()
+		if n == 0 { return .None }
+		.Some(self.clipStack[n - 1])
+	}
+
+	pub fun FillRect(var self, rect: Rect, color: Color) {
+		if rect.IsEmpty() || color.a == 0u8 { return }
+		self.commands.Push(DrawCmd.FillRect{ rect: rect; color: color })
+	}
+
+	pub fun StrokeRect(var self, rect: Rect, color: Color, thickness: F64) {
+		if rect.IsEmpty() || color.a == 0u8 || thickness <= 0.0 { return }
+		self.commands.Push(DrawCmd.StrokeRect{ rect: rect; color: color; thickness: thickness })
+	}
+
+	pub fun FillRoundedRect(var self, rect: Rect, radius: F64, color: Color) {
+		if rect.IsEmpty() || color.a == 0u8 { return }
+		let r = MaxF64(0.0, radius)
+		if r <= 0.0 {
+			self.commands.Push(DrawCmd.FillRect{ rect: rect; color: color })
+		} else {
+			self.commands.Push(DrawCmd.FillRoundedRect{ rect: rect; radius: r; color: color })
+		}
+	}
+
+	pub fun Line(var self, start: Vec2, end: Vec2, color: Color, thickness: F64) {
+		if color.a == 0u8 || thickness <= 0.0 { return }
+		self.commands.Push(DrawCmd.Line{
+			start: start
+			end: end
+			color: color
+			thickness: thickness
+		})
+	}
+
+	pub fun Text(var self, pos: Vec2, text: String, color: Color, scale: I64) {
+		if text.Len() == 0 || color.a == 0u8 || scale <= 0 { return }
+		self.commands.Push(DrawCmd.Text{
+			pos: pos
+			text: text
+			color: color
+			scale: scale
+		})
+	}
+
+	/// Pushes a scissor clip rectangle intersected with any active parent clip.
+	pub fun PushClip(var self, rect: Rect) {
+		let effective = match self.CurrentClip() {
+			.Some(cur) => cur.Intersect(rect)
+			.None => rect
+		}
+		self.clipStack.Push(effective)
+		self.commands.Push(DrawCmd.PushClip{ rect: effective })
+	}
+
+	/// Pops the innermost scissor clip rectangle.
+	pub fun PopClip(var self) {
+		if self.clipStack.Len() > 0 {
+			_ = self.clipStack.Pop()
+		}
+		self.commands.Push(DrawCmd.PopClip)
+	}
+}
+
+// --- Built-In 5x7 ASCII Bitmap Font ---
+
+/// Packed 5x7 glyph bitmap for printable ASCII (`0x20..=0x7E`) via shared `draw2d` font table.
+pub fun Font5x7Glyph(ch: U8) -> U64 {
+	draw2d.Font5x7Glyph(ch)
+}
+
+/// Returns `true` if glyph pixel `(col, row)` (`0 <= col < 5`, `0 <= row < 7`) is lit.
+pub fun Font5x7Pixel(ch: U8, col: I64, row: I64) -> Bool {
+	draw2d.Font5x7Pixel(ch, col, row)
+}
+
+/// Measures the pixel width of single- or multi-line `text` at integer `scale >= 1`.
+pub fun MeasureTextWidth(text: String, scale: I64) -> F64 {
+	if scale <= 0 || text.Len() == 0 { return 0.0 }
+	var maxCols = 0
+	var cols = 0
+	var i = 0
+	for i < text.Len() {
+		let b = text.ByteAt(i)
+		if b == b'\n' {
+			if cols > maxCols {
+				maxCols = cols
+			}
+			cols = 0
+		} else if b != b'\r' {
+			cols += 1
+		}
+		i += 1
+	}
+	if cols > maxCols {
+		maxCols = cols
+	}
+	if maxCols == 0 { return 0.0 }
+	((maxCols * FONT_5X7_ADVANCE_X - 1) * scale) as F64
+}
+
+/// Measures the pixel height of single- or multi-line `text` at integer `scale >= 1`.
+pub fun MeasureTextHeight(text: String, scale: I64) -> F64 {
+	draw2d.TextHeight(text, scale) as F64
+}
+
+/// Measures `(width, height)` of `text` at integer `scale >= 1`.
+pub fun MeasureText(text: String, scale: I64) -> Vec2 {
+	Vec2.New(MeasureTextWidth(text, scale), MeasureTextHeight(text, scale))
+}
+
+/// Bounded cache of measured `(width, height)` text extents keyed by `scale:text`.
+pub struct TextMeasureCache {
+	entries: Map[String, Vec2]
+}
+
+def TextMeasureCache {
+	/// Creates an empty text measurement cache.
+	pub fun New() -> TextMeasureCache {
+		TextMeasureCache{ entries: Map.New() }
+	}
+
+	/// Returns cached `(width, height)` for `text` at `scale`, measuring and storing on miss.
+	pub fun Measure(var self, text: String, scale: I64) -> Vec2 {
+		if scale <= 0 || text.Len() == 0 { return Vec2.Zero() }
+		if text.Len() > 128 { return MeasureText(text, scale) }
+		let key = scale.ToString() + ":" + text
+		match self.entries.Get(key) {
+			.Some(v) => v
+			.None => {
+				let v = MeasureText(text, scale)
+				if self.entries.Len() < MAX_TEXT_MEASURE_CACHE {
+					self.entries.Set(key, v)
+				}
+				v
+			}
+		}
+	}
+
+	/// Returns the number of cached measurements.
+	pub fun Len(self) -> I64 {
+		self.entries.Len()
+	}
+
+	/// Clears all cached measurements.
+	pub fun Clear(var self) {
+		self.entries = Map.New()
+	}
+}

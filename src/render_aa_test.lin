@@ -1,0 +1,209 @@
+@file:When(BuildTarget.IS_TEST)
+
+import draw2d
+import std.testing
+
+struct BlitterStats {
+	calls: I64
+	lastX: I64
+	lastY: I64
+	lastScale: I64
+	lastText: String
+	lastColor: U32
+	clipW: I64
+	clipH: I64
+}
+
+fun CountPartialCoveragePixels(surf: SoftwareSurface, bg: Color, fg: Color) -> I64 {
+	let bgPacked = bg.ToU32()
+	let fgPacked = fg.ToU32()
+	var partial = 0
+	var y = 0
+	for y < surf.Height() {
+		var x = 0
+		for x < surf.Width() {
+			let p = surf.GetPixelU32(x, y)
+			if p != bgPacked && p != fgPacked {
+				partial += 1
+			}
+			x += 1
+		}
+		y += 1
+	}
+	partial
+}
+
+fun ClassifyDrawCmd(cmd: DrawCmd) -> I64 {
+	// Exhaustive match over every existing DrawCmd variant (no wildcard).
+	match cmd {
+		.FillRect{ rect: _; color: _ } => 1
+		.StrokeRect{ rect: _; color: _; thickness: _ } => 2
+		.FillRoundedRect{ rect: _; radius: _; color: _ } => 3
+		.Line{ start: _; end: _; color: _; thickness: _ } => 4
+		.Text{ pos: _; text: _; color: _; scale: _ } => 5
+		.PushClip{ rect: _ } => 6
+		.PopClip => 7
+	}
+}
+
+@Test
+fun TestDrawCmdExhaustiveVariants(t: ^testing.Test) {
+	var dl = DrawList.New()
+	dl.FillRect(Rect.New(0.0, 0.0, 10.0, 10.0), Color.Red())
+	dl.StrokeRect(Rect.New(1.0, 1.0, 8.0, 8.0), Color.Green(), 1.0)
+	dl.FillRoundedRect(Rect.New(2.0, 2.0, 12.0, 12.0), 4.0, Color.Blue())
+	dl.Line(Vec2.New(0.0, 0.0), Vec2.New(10.0, 10.0), Color.Yellow(), 1.5)
+	dl.Text(Vec2.New(1.0, 2.0), "OK", Color.White(), 1)
+	dl.PushClip(Rect.New(0.0, 0.0, 20.0, 20.0))
+	dl.PopClip()
+
+	let cmds = dl.Commands()
+	t.Equal(cmds.Len(), 7)
+	var i = 0
+	for i < cmds.Len() {
+		t.Equal(ClassifyDrawCmd(cmds[i]), i + 1)
+		i += 1
+	}
+}
+
+@Test
+fun TestSoftwareSurfaceAntiAliasedRoundedRectAndLine(t: ^testing.Test) {
+	let bg = Color.Black()
+	let fg = Color.White()
+	var dl = DrawList.New()
+	dl.FillRoundedRect(Rect.New(6.0, 6.0, 44.0, 32.0), 12.0, fg)
+	dl.Line(Vec2.New(4.0, 46.0), Vec2.New(56.0, 60.0), fg, 2.5)
+
+	// Default options enable AA at 1.0x DPI.
+	var aaSurf = SoftwareSurface.NewFilled(64, 64, bg)
+	t.Assert(aaSurf.UseAntiAliasing(), "AA enabled by default")
+	t.Equal(aaSurf.DpiScale(), 1.0)
+	aaSurf.Render(dl)
+
+	let aaPartial = CountPartialCoveragePixels(aaSurf, bg, fg)
+	t.Assert(aaPartial > 10, "AA rounded rect and diagonal line produce smooth edge coverage pixels")
+	t.Assert(aaSurf.GetPixel(28, 22) == fg, "AA rounded rect interior is solid fg")
+	t.Assert(aaSurf.GetPixel(6, 6) == bg, "AA rounded rect outer corner remains untouched")
+
+	// Legacy aliased mode produces strictly binary coverage (bg or fg only).
+	var aliasedSurf = SoftwareSurface.NewWithOptions(64, 64, bg, RenderOptions.New(false, 1.0))
+	t.Assert(!aliasedSurf.UseAntiAliasing(), "AA can be disabled for legacy pixel-exact mode")
+	aliasedSurf.Render(dl)
+	t.Equal(CountPartialCoveragePixels(aliasedSurf, bg, fg), 0)
+
+	// Respects active scissor clip in AA mode.
+	var clipDl = DrawList.New()
+	clipDl.PushClip(Rect.New(10.0, 10.0, 16.0, 16.0))
+	clipDl.FillRoundedRect(Rect.New(0.0, 0.0, 40.0, 40.0), 10.0, Color.Cyan())
+	clipDl.Line(Vec2.New(0.0, 0.0), Vec2.New(40.0, 40.0), Color.Yellow(), 2.0)
+	clipDl.PopClip()
+
+	var clipSurf = SoftwareSurface.NewFilled(48, 48, bg)
+	clipSurf.Render(clipDl)
+	t.Assert(clipSurf.GetPixel(9, 15) == bg, "AA respects left clip boundary")
+	t.Assert(clipSurf.GetPixel(26, 15) == bg, "AA respects right clip boundary")
+	t.Assert(clipSurf.GetPixel(15, 9) == bg, "AA respects top clip boundary")
+	t.Assert(clipSurf.GetPixel(15, 26) == bg, "AA respects bottom clip boundary")
+	t.Assert(clipSurf.CountNonBackgroundInRect(Rect.New(10.0, 10.0, 16.0, 16.0), bg) > 0, "AA draws inside clip")
+}
+
+@Test
+fun TestSoftwareSurfaceDpiScaling(t: ^testing.Test) {
+	let bg = Color.Black()
+	let fg = Color.Green()
+	var dl = DrawList.New()
+	dl.FillRect(Rect.New(10.0, 8.0, 20.0, 10.0), fg)
+	dl.Text(Vec2.New(4.0, 22.0), "HI", Color.White(), 1)
+
+	let scales: List[F64] = [1.25, 1.5, 2.0, 3.0]
+	var i = 0
+	for i < scales.Len() {
+		let s = scales[i]
+		let w = RoundToI64(64.0 * s)
+		let h = RoundToI64(48.0 * s)
+		var surf = SoftwareSurface.NewWithOptions(w, h, bg, RenderOptions.WithDpiScale(s))
+		t.Equal(surf.DpiScale(), s)
+		surf.Render(dl)
+
+		let rectArea = surf.CountNonBackgroundInRect(Rect.New(10.0 * s, 8.0 * s, 20.0 * s, 10.0 * s), bg)
+		let expected = RoundToI64(20.0 * s) * RoundToI64(10.0 * s)
+		t.Assert(rectArea >= expected - RoundToI64(2.0 * s), "scaled rect fills expected physical region")
+		t.Assert(surf.GetPixel(FloorToI64(10.0 * s) - 1, FloorToI64(8.0 * s) + 2) == bg, "pixel outside scaled rect stays bg")
+
+		let textPixels = surf.CountNonBackgroundInRect(Rect.New(0.0, 20.0 * s, w as F64, h as F64 - 20.0 * s), bg)
+		t.Assert(textPixels > 10, "scaled text renders non-zero pixels")
+		i += 1
+	}
+
+	// Non-positive dpiScale falls back to 1.0 safely.
+	var fallback = SoftwareSurface.NewFilled(32, 32, bg)
+	fallback.SetDpiScale(0.0)
+	t.Equal(fallback.DpiScale(), 1.0)
+	fallback.SetDpiScale(-2.5)
+	t.Equal(fallback.DpiScale(), 1.0)
+
+	// Clone and Resize preserve render options.
+	var hi = SoftwareSurface.NewWithOptions(16, 16, bg, RenderOptions.New(false, 2.0))
+	let cloned = hi.Clone()
+	t.Assert(!cloned.UseAntiAliasing() && cloned.DpiScale() == 2.0, "Clone preserves RenderOptions")
+	hi.Resize(24, 24, bg)
+	t.Assert(!hi.UseAntiAliasing() && hi.DpiScale() == 2.0, "Resize preserves RenderOptions")
+}
+
+@Test
+fun TestRenderWithGlyphBlitterAndFallback(t: ^testing.Test) {
+	let bg = Color.Black()
+	let customColor = Color.Cyan()
+	let stats = box BlitterStats{
+		calls: 0
+		lastX: -1
+		lastY: -1
+		lastScale: 0
+		lastText: ""
+		lastColor: 0u32
+		clipW: 0
+		clipH: 0
+	}
+
+	var dl = DrawList.New()
+	dl.FillRoundedRect(Rect.New(4.0, 4.0, 112.0, 52.0), 8.0, Color.Rgb(30u8, 41u8, 59u8))
+	dl.PushClip(Rect.New(8.0, 8.0, 100.0, 44.0))
+	dl.Text(Vec2.New(12.0, 12.0), "CUSTOM", customColor, 1)
+	dl.Text(Vec2.New(12.0, 28.0), "FALLBACK", Color.White(), 1)
+	dl.PopClip()
+
+	// 2x DPI surface verifying scaled coordinates, scale factor, active clip, and fallback path.
+	var surf = SoftwareSurface.NewWithOptions(240, 120, bg, RenderOptions.WithDpiScale(2.0))
+	surf.RenderWithGlyphBlitter(dl, (var dst: draw2d.SurfaceRgba, x: I64, y: I64, text: String, color: U32, scale: I64) => {
+		stats.calls += 1
+		stats.lastX = x
+		stats.lastY = y
+		stats.lastScale = scale
+		stats.lastText = text
+		stats.lastColor = color
+		stats.clipW = dst.Clip().w
+		stats.clipH = dst.Clip().h
+		if text == "CUSTOM" {
+			dst.FillRect(x, y, 10, 6, color)
+			return true
+		}
+		false
+	})
+
+	t.Equal(stats.calls, 2)
+	t.Equal(stats.lastX, 24)
+	t.Equal(stats.lastY, 56)
+	t.Equal(stats.lastScale, 2)
+	t.Equal(stats.lastText, "FALLBACK")
+	t.Equal(stats.lastColor, Color.White().ToU32())
+	t.Equal(stats.clipW, 200)
+	t.Equal(stats.clipH, 88)
+
+	// Custom blitter drew its solid cyan marker at (24, 24).
+	t.Assert(surf.GetPixel(24, 24) == customColor, "custom blitter output present")
+	t.Assert(surf.GetPixel(33, 29) == customColor, "custom blitter marker end present")
+
+	// Fallback text ("FALLBACK") was rendered by the built-in 5x7 font at 2x scale.
+	let fallbackPixels = surf.CountNonBackgroundInRect(Rect.New(24.0, 56.0, 100.0, 16.0), Color.Rgb(30u8, 41u8, 59u8))
+	t.Assert(fallbackPixels > 20, "returning false falls back to built-in 5x7 bitmap font")
+}
