@@ -106,10 +106,14 @@ fun SizeSpecEq(a: SizeSpec, b: SizeSpec) -> Bool {
 }
 
 fun SizeSpecListEq(a: List[SizeSpec], b: List[SizeSpec]) -> Bool {
-	if a.Len() != b.Len() { return false }
+	if a.Len() != b.Len() {
+		return false
+	}
 	var i = 0
 	for i < a.Len() {
-		if !SizeSpecEq(a[i], b[i]) { return false }
+		if !SizeSpecEq(a[i], b[i]) {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -143,15 +147,33 @@ fun CloneSizeSpecs(specs: List[SizeSpec]) -> List[SizeSpec] {
 }
 
 fun LayoutOpInputsEqual(a: LayoutOp, b: LayoutOp) -> Bool {
-	if a.kind != b.kind { return false }
-	if a.f0 != b.f0 || a.f1 != b.f1 || a.f2 != b.f2 || a.f3 != b.f3 { return false }
-	if a.columns != b.columns { return false }
-	if a.align != b.align { return false }
-	if !RectEq(a.rect, b.rect) { return false }
-	if !EdgeInsetsEq(a.insets, b.insets) { return false }
-	if !Vec2Eq(a.offset, b.offset) { return false }
-	if !SizeSpecEq(a.spec, b.spec) { return false }
-	if !OptSizeSpecListEq(a.specs, b.specs) { return false }
+	if a.kind != b.kind {
+		return false
+	}
+	if a.f0 != b.f0 || a.f1 != b.f1 || a.f2 != b.f2 || a.f3 != b.f3 {
+		return false
+	}
+	if a.columns != b.columns {
+		return false
+	}
+	if a.align != b.align {
+		return false
+	}
+	if !RectEq(a.rect, b.rect) {
+		return false
+	}
+	if !EdgeInsetsEq(a.insets, b.insets) {
+		return false
+	}
+	if !Vec2Eq(a.offset, b.offset) {
+		return false
+	}
+	if !SizeSpecEq(a.spec, b.spec) {
+		return false
+	}
+	if !OptSizeSpecListEq(a.specs, b.specs) {
+		return false
+	}
 	true
 }
 
@@ -285,7 +307,9 @@ def LayoutStack {
 	}
 
 	fun TryReplay(var self, op: LayoutOp) -> ?Rect {
-		if !self.cache.replaying { return .None }
+		if !self.cache.replaying {
+			return .None
+		}
 		if self.cache.dirty {
 			self.cache.dirty = false
 			self.BeginRebuild()

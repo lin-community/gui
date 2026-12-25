@@ -81,7 +81,11 @@ def LayoutStack {
 		let parentIdx = self.frames.Len() - 1
 		let clip = self.CurrentClip()
 		let w = self.AvailableWidth()
-		let h = if height > 0.0 { height } else { self.AvailableHeight() }
+		let h = if height > 0.0 {
+			height
+		} else {
+			self.AvailableHeight()
+		}
 		let rect = self.AllocateCore(.Auto, w, h)
 		var f = MakeFrame(.Stack, .Horizontal, align, rect, clip, spacing)
 		f.allocatedInParent = true
@@ -117,8 +121,16 @@ def LayoutStack {
 		}
 		let parentIdx = self.frames.Len() - 1
 		let clip = self.CurrentClip()
-		let parentSpacing = if parentIdx >= 0 { self.frames[parentIdx].spacing } else { 0.0 }
-		let parentAlign = if parentIdx >= 0 { self.frames[parentIdx].align } else { Align.Stretch }
+		let parentSpacing = if parentIdx >= 0 {
+			self.frames[parentIdx].spacing
+		} else {
+			0.0
+		}
+		let parentAlign = if parentIdx >= 0 {
+			self.frames[parentIdx].align
+		} else {
+			Align.Stretch
+		}
 		if self.ParentUsesPreallocatedSlots() {
 			let slot = self.AllocateCore(.Auto, self.AvailableWidth(), self.AvailableHeight())
 			var f = MakeFrame(.Padding, .Vertical, parentAlign, slot.Inset(insets), clip, parentSpacing)
@@ -173,7 +185,11 @@ def LayoutStack {
 		let parentIdx = self.frames.Len() - 1
 		let clip = self.CurrentClip()
 		let w = self.AvailableWidth()
-		let h = if height > 0.0 { height } else { self.AvailableHeight() }
+		let h = if height > 0.0 {
+			height
+		} else {
+			self.AvailableHeight()
+		}
 		let rect = self.AllocateCore(.Auto, w, h)
 		let emptyAuto: List[F64] = []
 		let solved = SolveFlexSizes(rect.width, spacing, specs, emptyAuto)
@@ -198,7 +214,11 @@ def LayoutStack {
 		op.specs = .Some(CloneSizeSpecs(specs))
 		let parentIdx = self.frames.Len() - 1
 		let clip = self.CurrentClip()
-		let w = if width > 0.0 { width } else { self.AvailableWidth() }
+		let w = if width > 0.0 {
+			width
+		} else {
+			self.AvailableWidth()
+		}
 		let h = self.AvailableHeight()
 		let rect = self.AllocateCore(.Auto, w, h)
 		let emptyAuto: List[F64] = []
@@ -223,7 +243,12 @@ def LayoutStack {
 		}
 		let parentIdx = self.frames.Len() - 1
 		let clip = self.CurrentClip().Intersect(viewport)
-		let virtualBounds = Rect.New(viewport.x - scrollOffset.x, viewport.y - scrollOffset.y, viewport.width, 1000000.0)
+		let virtualBounds = Rect.New(
+			viewport.x - scrollOffset.x,
+			viewport.y - scrollOffset.y,
+			viewport.width,
+			1000000.0
+		)
 		var f = MakeFrame(.Scroll, .Vertical, align, virtualBounds, clip, spacing)
 		f.viewport = viewport
 		f.scrollOffset = scrollOffset

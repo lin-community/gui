@@ -118,7 +118,12 @@ def UiContext {
 		}
 		if focused {
 			let caretX = textX + cursor as F64 * charAdv
-			st.drawList.Line(Vec2.New(caretX, rect.y + 4.0), Vec2.New(caretX, rect.Bottom() - 4.0), theme.borderFocused, 1.0)
+			st.drawList.Line(
+				Vec2.New(caretX, rect.y + 4.0),
+				Vec2.New(caretX, rect.Bottom() - 4.0),
+				theme.borderFocused,
+				1.0
+			)
 		}
 		st.drawList.PopClip()
 
@@ -137,7 +142,9 @@ def UiContext {
 		let theme = st.theme
 		let scale = MaxI64(1, theme.fontScale)
 		let count = labels.Len()
-		if count == 0 { return 0 }
+		if count == 0 {
+			return 0
+		}
 
 		var selected = ClampI64(activeIndex, 0, count - 1)
 		let availW = MaxF64(80.0, st.layout.AvailableWidth())
@@ -186,7 +193,11 @@ def UiContext {
 			} else {
 				theme.surfaceAlt
 			}
-			let txtColor = if isSelected { theme.text } else { theme.textMuted }
+			let txtColor = if isSelected {
+				theme.text
+			} else {
+				theme.textMuted
+			}
 
 			st.drawList.FillRect(tabRect, bg)
 			if focused {
@@ -206,7 +217,12 @@ def UiContext {
 			i += 1
 		}
 
-		st.drawList.Line(Vec2.New(barRect.x, barRect.Bottom()), Vec2.New(barRect.Right(), barRect.Bottom()), theme.border, 1.0)
+		st.drawList.Line(
+			Vec2.New(barRect.x, barRect.Bottom()),
+			Vec2.New(barRect.Right(), barRect.Bottom()),
+			theme.border,
+			1.0
+		)
 		selected
 	}
 
@@ -217,15 +233,28 @@ def UiContext {
 		let theme = st.theme
 		let scale = MaxI64(1, theme.fontScale)
 		let w = st.layout.AvailableWidth()
-		let h = if height > 0.0 { height } else { st.layout.AvailableHeight() }
+		let h = if height > 0.0 {
+			height
+		} else {
+			st.layout.AvailableHeight()
+		}
 		let outer = st.layout.AllocateRect(w, h)
 
-		let headerH = if title.Len() > 0 { MaxF64(24.0, theme.TextHeight() + 12.0) } else { 0.0 }
+		let headerH = if title.Len() > 0 {
+			MaxF64(24.0, theme.TextHeight() + 12.0)
+		} else {
+			0.0
+		}
 		st.drawList.FillRoundedRect(outer, theme.cornerRadius, theme.surface)
 		if headerH > 0.0 {
 			let headerRect = Rect.New(outer.x, outer.y, outer.width, MinF64(headerH, outer.height))
 			st.drawList.FillRect(headerRect, theme.panelHeader)
-			st.drawList.Line(Vec2.New(headerRect.x, headerRect.Bottom()), Vec2.New(headerRect.Right(), headerRect.Bottom()), theme.border, 1.0)
+			st.drawList.Line(
+				Vec2.New(headerRect.x, headerRect.Bottom()),
+				Vec2.New(headerRect.Right(), headerRect.Bottom()),
+				theme.border,
+				1.0
+			)
 			let ty = headerRect.y + MaxF64(2.0, (headerRect.height - theme.TextHeight()) * 0.5)
 			st.drawList.PushClip(headerRect)
 			st.drawList.Text(Vec2.New(headerRect.x + theme.padding, ty), title, theme.text, scale)
@@ -270,7 +299,11 @@ def UiContext {
 		let theme = st.theme
 		let scale = MaxI64(1, theme.fontScale)
 		let w = st.layout.AvailableWidth()
-		let h = if height > 0.0 { height } else { st.layout.AvailableHeight() }
+		let h = if height > 0.0 {
+			height
+		} else {
+			st.layout.AvailableHeight()
+		}
 		let outer = st.layout.AllocateRect(w, h)
 
 		st.drawList.FillRoundedRect(outer, theme.cornerRadius + 2.0, theme.surfaceAlt)
@@ -308,7 +341,11 @@ def UiContext {
 		let theme = st.theme
 		let id = self.MakeId("scroll:" + idLabel)
 		let w = st.layout.AvailableWidth()
-		let h = if height > 0.0 { height } else { st.layout.AvailableHeight() }
+		let h = if height > 0.0 {
+			height
+		} else {
+			st.layout.AvailableHeight()
+		}
 		let viewport = st.layout.AllocateRect(w, h)
 
 		var offset = st.scrollOffsets.Get(id) ?? Vec2.Zero()

@@ -27,9 +27,15 @@ pub enum SizeSpec {
 pub fun SolveFlexSizes(available: F64, spacing: F64, specs: List[SizeSpec], autoSizes: List[F64]) -> List[F64] {
 	let n = specs.Len()
 	var out: List[F64] = []
-	if n == 0 { return out }
+	if n == 0 {
+		return out
+	}
 
-	let gaps = if n > 1 { MaxF64(0.0, spacing) * (n - 1) as F64 } else { 0.0 }
+	let gaps = if n > 1 {
+		MaxF64(0.0, spacing) * (n - 1) as F64
+	} else {
+		0.0
+	}
 
 	var fixedSum = 0.0
 	var totalFlex = 0.0
@@ -40,7 +46,11 @@ pub fun SolveFlexSizes(available: F64, spacing: F64, specs: List[SizeSpec], auto
 				fixedSum += MaxF64(0.0, v)
 			}
 			.Auto => {
-				let a = if i < autoSizes.Len() { MaxF64(0.0, autoSizes[i]) } else { 0.0 }
+				let a = if i < autoSizes.Len() {
+					MaxF64(0.0, autoSizes[i])
+				} else {
+					0.0
+				}
 				fixedSum += a
 			}
 			.Flex(w) => {
@@ -108,7 +118,14 @@ struct LayoutFrame {
 	scrollOffset: Vec2
 }
 
-fun MakeFrame(kind: ContainerKind, dir: LayoutDir, align: Align, bounds: Rect, clipRect: Rect, spacing: F64) -> LayoutFrame {
+fun MakeFrame(
+	kind: ContainerKind,
+	dir: LayoutDir,
+	align: Align,
+	bounds: Rect,
+	clipRect: Rect,
+	spacing: F64
+) -> LayoutFrame {
 	LayoutFrame{
 		kind: kind
 		dir: dir
@@ -193,28 +210,36 @@ def LayoutStack {
 	/// Bounds of the innermost active layout container.
 	pub fun CurrentBounds(self) -> Rect {
 		let idx = self.frames.Len() - 1
-		if idx < 0 { return self.rootBounds }
+		if idx < 0 {
+			return self.rootBounds
+		}
 		self.frames[idx].bounds
 	}
 
 	/// Active clip rectangle intersected across all ancestor scroll/clipped containers.
 	pub fun CurrentClip(self) -> Rect {
 		let idx = self.frames.Len() - 1
-		if idx < 0 { return self.rootBounds }
+		if idx < 0 {
+			return self.rootBounds
+		}
 		self.frames[idx].clipRect
 	}
 
 	/// Direction of the innermost active container.
 	pub fun CurrentDir(self) -> LayoutDir {
 		let idx = self.frames.Len() - 1
-		if idx < 0 { return .Vertical }
+		if idx < 0 {
+			return .Vertical
+		}
 		self.frames[idx].dir
 	}
 
 	/// Remaining unallocated rectangle inside the current container.
 	pub fun RemainingRect(self) -> Rect {
 		let idx = self.frames.Len() - 1
-		if idx < 0 { return self.rootBounds }
+		if idx < 0 {
+			return self.rootBounds
+		}
 		let f = self.frames[idx]
 		let gap = if f.itemCount > 0 { f.spacing } else { 0.0 }
 		match f.dir {
@@ -232,7 +257,9 @@ def LayoutStack {
 	/// Remaining available width inside the innermost container.
 	pub fun AvailableWidth(self) -> F64 {
 		let idx = self.frames.Len() - 1
-		if idx < 0 { return self.rootBounds.width }
+		if idx < 0 {
+			return self.rootBounds.width
+		}
 		let f = self.frames[idx]
 		match f.kind {
 			.Grid => {
@@ -259,7 +286,9 @@ def LayoutStack {
 	/// Remaining available height inside the innermost container.
 	pub fun AvailableHeight(self) -> F64 {
 		let idx = self.frames.Len() - 1
-		if idx < 0 { return self.rootBounds.height }
+		if idx < 0 {
+			return self.rootBounds.height
+		}
 		let f = self.frames[idx]
 		match f.kind {
 			.Grid => {
@@ -287,7 +316,9 @@ def LayoutStack {
 
 	fun ParentUsesPreallocatedSlots(self) -> Bool {
 		let idx = self.frames.Len() - 1
-		if idx < 0 { return false }
+		if idx < 0 {
+			return false
+		}
 		match self.frames[idx].kind {
 			.Grid => true
 			.FlexSlots => true
@@ -320,7 +351,9 @@ def LayoutStack {
 
 	fun AllocateCore(var self, mainSpec: SizeSpec, autoW: F64, autoH: F64) -> Rect {
 		let idx = self.frames.Len() - 1
-		if idx < 0 { return Rect.New(0.0, 0.0, MaxF64(0.0, autoW), MaxF64(0.0, autoH)) }
+		if idx < 0 {
+			return Rect.New(0.0, 0.0, MaxF64(0.0, autoW), MaxF64(0.0, autoH))
+		}
 		var f = self.frames[idx]
 
 		match f.kind {
@@ -330,7 +363,11 @@ def LayoutStack {
 				let row = f.cellIndex / cols
 				let gaps = f.colSpacing * (cols - 1) as F64
 				let cellW = MaxF64(0.0, (f.bounds.width - gaps) / cols as F64)
-				let cellH = if f.rowHeight > 0.0 { f.rowHeight } else { MaxF64(0.0, autoH) }
+				let cellH = if f.rowHeight > 0.0 {
+					f.rowHeight
+				} else {
+					MaxF64(0.0, autoH)
+				}
 				let x = f.bounds.x + col as F64 * (cellW + f.colSpacing)
 				let y = f.bounds.y + row as F64 * (cellH + f.rowSpacing)
 				f.cellIndex += 1
@@ -343,7 +380,11 @@ def LayoutStack {
 				return Rect.New(x, y, cellW, cellH)
 			}
 			.FlexSlots => {
-				let slotLen = if f.slotIndex < f.slotSizes.Len() { f.slotSizes[f.slotIndex] } else { 0.0 }
+				let slotLen = if f.slotIndex < f.slotSizes.Len() {
+					f.slotSizes[f.slotIndex]
+				} else {
+					0.0
+				}
 				let gap = if f.slotIndex > 0 { f.spacing } else { 0.0 }
 				f.cursor += gap
 				f.slotIndex += 1
@@ -521,7 +562,12 @@ def LayoutStack {
 
 		let r = match popped.kind {
 			.Scroll => Rect.New(popped.viewport.x, popped.viewport.y, usedW, usedH)
-			.Padding => Rect.New(popped.bounds.x - popped.insets.left, popped.bounds.y - popped.insets.top, usedW, usedH)
+			.Padding => Rect.New(
+				popped.bounds.x - popped.insets.left,
+				popped.bounds.y - popped.insets.top,
+				usedW,
+				usedH
+			)
 			_ => Rect.New(popped.bounds.x, popped.bounds.y, usedW, usedH)
 		}
 		op.outRect = r

@@ -154,7 +154,9 @@ def GuiInput {
 	pub fun HasKey(self, key: Key) -> Bool {
 		var i = 0
 		for i < self.keysPressed.Len() {
-			if self.keysPressed[i].key == key { return true }
+			if self.keysPressed[i].key == key {
+				return true
+			}
 			i += 1
 		}
 		false
@@ -166,7 +168,9 @@ def GuiInput {
 		var i = 0
 		for i < self.keysPressed.Len() {
 			let ev = self.keysPressed[i]
-			if ev.key == Key.Tab && !ev.shift { return true }
+			if ev.key == Key.Tab && !ev.shift {
+				return true
+			}
 			i += 1
 		}
 		false
@@ -178,7 +182,9 @@ def GuiInput {
 		var i = 0
 		for i < self.keysPressed.Len() {
 			let ev = self.keysPressed[i]
-			if ev.key == Key.Tab && ev.shift { return true }
+			if ev.key == Key.Tab && ev.shift {
+				return true
+			}
 			i += 1
 		}
 		false
@@ -196,18 +202,15 @@ pub fun HashWidgetId(seed: U64, label: String) -> U64 {
 	h = (h ^ 0xffu64) * FNV_PRIME
 	var i = 0
 	for i < label.Len() {
-		h = (h ^ label.ByteAt(i) as U64) * FNV_PRIME
+		h = (h ^ (label.ByteAt(i) as U64)) * FNV_PRIME
 		i += 1
 	}
-	if h == 0u64 {
-		1u64
-	} else {
-		h
-	}
+	if h == 0u64 { 1u64 } else { h }
 }
 
 fun LayoutRelevantThemeEqual(a: Theme, b: Theme) -> Bool {
-	a.spacing == b.spacing && a.padding == b.padding && a.fontScale == b.fontScale && a.itemHeight == b.itemHeight && a.scrollbarWidth == b.scrollbarWidth
+	a.spacing == b.spacing && a.padding == b.padding && a.fontScale == b.fontScale &&
+		a.itemHeight == b.itemHeight && a.scrollbarWidth == b.scrollbarWidth
 }
 
 // --- Internal Container Tracking ---
@@ -294,8 +297,8 @@ def UiContext {
 		st.frameCount += 1
 
 		var eff = input
-		eff.mousePressed = input.mousePressed || input.mouseDown && !st.prevMouseDown
-		eff.mouseReleased = input.mouseReleased || !input.mouseDown && st.prevMouseDown
+		eff.mousePressed = input.mousePressed || (input.mouseDown && !st.prevMouseDown)
+		eff.mouseReleased = input.mouseReleased || (!input.mouseDown && st.prevMouseDown)
 		st.input = eff
 
 		// Keyboard Tab / Shift+Tab focus traversal using focusable order from the previous frame.
@@ -323,7 +326,11 @@ def UiContext {
 					}
 					i += 1
 				}
-				let prevIdx = if curIdx < 0 { count - 1 } else { (curIdx + count - 1) % count }
+				let prevIdx = if curIdx < 0 {
+					count - 1
+				} else {
+					(curIdx + count - 1) % count
+				}
 				st.focusedId = st.prevFocusOrder[prevIdx]
 			}
 		}
@@ -485,7 +492,9 @@ def UiContext {
 
 	pub fun IsClippedHit(self, rect: Rect) -> Bool {
 		let pos = self.state.input.mousePos
-		if !rect.Contains(pos) { return false }
+		if !rect.Contains(pos) {
+			return false
+		}
 		match self.state.drawList.CurrentClip() {
 			.Some(clip) => clip.Contains(pos)
 			.None => true

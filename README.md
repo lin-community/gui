@@ -2,7 +2,7 @@
 
 Pure-Lin, renderer-agnostic immediate-mode cross-platform GUI library for the [Lin](https://github.com/linlang-dev/lin) programming language.
 
-100% `[pure]` — zero FFI and zero GPU requirements. The only dependency is the pure-Lin `lin-community/draw2d` (`>=0.2.0`) package, which provides SDF anti-aliased primitives (`FillRoundedRectAA`, `DrawLineAA`), the shared 5x7 bitmap font, RGBA color/alpha-blend helpers, and Netpbm PPM exporters. Works identically across native, `wasm32-wasi`, and `js` targets. Forward recorded `DrawList` commands to OpenGL, Vulkan, SDL3, Raylib, or HTML5 Canvas2D, or rasterize directly into RGBA pixels using the built-in `SoftwareSurface`.
+100% `[pure]` — zero FFI and zero GPU requirements. The only dependency is the pure-Lin `lin-community/draw2d` (`>=0.2.2`) package, which provides SIMD `ClearAll`/`FillRect`/`BlendRect`, SDF anti-aliased primitives (`FillRoundedRectAA`, `DrawLineAA`), the shared 5x7 bitmap font, RGBA color/alpha-blend helpers, and Netpbm PPM exporters. Works identically across native, `wasm32-wasi`, and `js` targets. Forward recorded `DrawList` commands to OpenGL, Vulkan, SDL3, Raylib, or HTML5 Canvas2D, or rasterize directly into RGBA pixels using the built-in `SoftwareSurface`.
 
 English | [中文](README.zh-CN.md)
 
@@ -16,9 +16,11 @@ English | [中文](README.zh-CN.md)
   - `LayoutDir` (`Vertical`, `Horizontal`), `Align` (`Start`, `Center`, `End`, `Stretch`), `SizeSpec` (`Fixed`, `Flex`, `Auto`).
   - `SolveFlexSizes` 1D solver and nested `LayoutStack` supporting `VStack`, `HStack`, `Padding`, `Spacer`, `Grid`, `FlexHStack`, `FlexVStack`, and clipped `Scroll` viewports.
   - Dirty layout cache: unchanged frames replay cached layout operations/deltas without cloning op structs or flex spec lists per hit, automatically invalidating on viewport/size, theme layout-metric, and measured text changes (`InvalidateCache`, `CacheHits`, `CacheMisses`, `CacheInvalidations`).
-- **Renderer-Agnostic `DrawList` & Anti-Aliased Software Rasterizer (`src/draw_list.lin`, `src/software_surface.lin`)**:
+- **Renderer-Agnostic `DrawList` & Anti-Aliased Software Rasterizer (`src/draw_list.lin`, `src/dirty_rect.lin`, `src/software_surface.lin`, `src/software_render.lin`, `src/software_primitives.lin`)**:
   - `DrawCmd`: `FillRect`, `StrokeRect`, `FillRoundedRect`, `Line`, `Text`, `PushClip`, `PopClip` (kept backwards-compatible); `Commands()` returns a defensive snapshot and `Clone()` deep-copies a draw list.
-  - Delegates `FillRoundedRect` and `DrawLine` to `draw2d@0.2.0` SDF anti-aliased `*AA` primitives by default, with `RenderOptions.useAntiAliasing = false` available for pixel-exact legacy rasterization.
+  - Preallocated `WithCapacity` + `SetLen` + `draw2d@0.2.2` SIMD initialization in `NewWithOptions` / `Resize`, deep-copy `Clone` via `AppendSlice`, and SIMD `ClearAll` / `FillRect` / SWAR `BlendRect` delegation with single outer `fixed` surface views across `RenderWithOptions`, `RenderDirty`, and `RenderWithGlyphBlitter`.
+  - Incremental dirty-rectangle redraw API on `SoftwareSurface`: `MarkDirty(rect)` (logical coords scaled by `dpiScale`, merged with >70% full-screen promotion), `DirtyRect()` (accumulated physical bounds), `ClearDirty()`, and `RenderDirty(drawList, bg, dirtyRect) -> I64` (sanitized scissor clip, conservative command bounding-box culling, balanced clip-stack guard).
+  - Delegates `FillRoundedRect` and `DrawLine` to `draw2d@0.2.2` SDF anti-aliased `*AA` primitives by default, with `RenderOptions.useAntiAliasing = false` available for pixel-exact legacy rasterization.
   - HiDPI `dpiScale` support (default `1.0`; supports `1.25`, `1.5`, `2.0`, `3.0`, etc., scaling geometry, corner radius, line thickness, scissor clip rects, and font scale).
   - `RenderWithGlyphBlitter` hook for plugging in external glyph rasterizers (such as `lin-community/font`); returning `false` falls back cleanly to the built-in 5x7 ASCII bitmap font.
   - Built-in crisp 5x7 printable ASCII bitmap font (`Font5x7Glyph`, `MeasureText`) sharing the `draw2d` glyph table.
@@ -32,7 +34,7 @@ English | [中文](README.zh-CN.md)
 
 | Package | Version | Pure | Reused for |
 | :--- | :--- | :--- | :--- |
-| `lin-community/draw2d` | `>=0.2.0` | yes | SDF anti-aliased rounded rects & lines (`*AA`), 5x7 font glyph table/lookup, RGBA pack/unpack and Porter-Duff alpha blend, Netpbm P3/P6 PPM exporters |
+| `lin-community/draw2d` | `>=0.2.2` | yes | SIMD `ClearAll`/`FillRect`/SWAR `BlendRect`, SDF anti-aliased rounded rects & lines (`*AA`), 5x7 font glyph table/lookup, RGBA pack/unpack and Porter-Duff alpha blend, Netpbm P3/P6 PPM exporters |
 
 `gui` keeps its own public API, theme/layout semantics, `DrawList` command stream, and floating-point `SoftwareSurface` rasterizer; shared helpers are wrapped transparently.
 
@@ -40,7 +42,7 @@ English | [中文](README.zh-CN.md)
 
 ```toml
 [dependencies]
-"lin-community/gui" = ">=0.2.0"
+"lin-community/gui" = ">=0.2.1"
 ```
 
 ```bash
@@ -91,29 +93,44 @@ pub fun Main() -> I64 {
 		_ = scale
 		false // fallback to built-in 5x7 font; plug in lin-community/font here
 	})
+	// Incremental redraw example (logical rect scaled internally by dpiScale)
+	surface.MarkDirty(gui.Rect.New(200.0, 0.0, 120.0, 40.0))
+	let dirty = surface.DirtyRect()
+	_ = surface.RenderDirty(drawList, theme.background, dirty)
+	surface.ClearDirty()
 	let ppm = surface.ToPpmP6()
 	Println("Rendered commands: ${drawList.Len()}, PPM bytes: ${ppm.Len()}")
 	0
 }
 ```
 
-## Benchmarks
+## Performance Baselines
 
-`src/gui_test.lin` includes deterministic `@Bench` cases comparing cached vs uncached layout replay and full frame build (fixed 320x240 viewport and widget scene; cached cases warm the layout cache once, uncached cases call `InvalidateLayout`/`InvalidateCache` before every iteration), plus software rasterization.
+`src/gui_bench_test.lin` adds four 800×600 `@Bench` cases covering surface allocation/init, SIMD clear, full dashboard rasterization (~120 commands), and dirty-rect partial redraw (`120x40` status bar patch). `src/gui_test.lin` retains the 320×240 layout replay, frame build, and raster benchmarks.
 
 ```bash
-lin bench . --samples 5 --format table
+lin bench . --samples 5 --time 200ms
 ```
 
-Measured baseline (`lin 0.20.2`, `aarch64-macos`, `--samples 5 --time 200ms`; medians vary by host):
+Measured idle serial baseline (`lin 0.21.3`, `aarch64-macos`, `samples=5`, `warmup=50ms`, `time=200ms`):
 
-| Benchmark | Median | B/op | allocs/op |
-| :--- | ---: | ---: | ---: |
-| `BenchGuiLayoutReplayCached` | 26.6 us | 0 B | 0 |
-| `BenchGuiLayoutReplayUncached` | 34.2 us | 489 B | 10 |
-| `BenchGuiFrameBuild` | 62.2 us | 8.2 KB | 43 |
-| `BenchGuiFrameBuildUncached` | 59.2 us | 8.3 KB | 45 |
-| `BenchGuiSoftwareRaster` | 4.6 ms | 0 B | 0 |
+| Benchmark | Before (`0.2.0`) | After (`0.2.1`) | Throughput / Note | B/op | allocs/op |
+| :--- | ---: | ---: | :--- | ---: | ---: |
+| `BenchGuiSurfaceNew800x600` | — | 119.1 us | 15.02 GB/s | 1.8 MB | 3 |
+| `BenchGuiClear800x600` | — | 31.9 us | 56.10 GB/s | 0 B | 0 |
+| `BenchGuiRenderFull800x600` | — | 932.6 us | 1.92 GB/s | 0 B | 0 |
+| `BenchGuiRenderDirtyPatch800x600` | — | 29.7 us | 615.9 MB/s (**31.4×** faster than full) | 0 B | 0 |
+| `BenchGuiLayoutReplayCached` | 19.1 us | 17.4 us | — | 0 B | 0 |
+| `BenchGuiLayoutReplayUncached` | 28.0 us | 24.8 us | — | 485 B | 10 |
+| `BenchGuiFrameBuild` | 51.3 us | 46.9 us | — | 8.7 KB | 53 |
+| `BenchGuiFrameBuildUncached` | 51.2 us | 46.4 us | — | 8.8 KB | 55 |
+| `BenchGuiSoftwareRaster` | 327.5 us | 132.9 us | 2.15 GB/s (**2.46×** faster vs `0.2.0` 894.6 MB/s) | 0 B | 0 |
+
+## Known Limitations
+
+- `dirtyRect` tracks a single merged AABB union (promoting to full surface above 70% area); updates in opposite corners merge into a larger bounding box.
+- When using `RenderWithGlyphBlitter`, callbacks must draw only through the provided `var draw2d.SurfaceRgba` argument and must not alias the owning `SoftwareSurface`.
+- Surface dimensions are capped at `16384` per side and `67_108_864` total pixels; oversized or non-positive sizes produce an empty `0x0` surface.
 
 ## License
 

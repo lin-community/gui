@@ -12,15 +12,13 @@ struct PairedSurf {
 
 fun ApproxEq(a: F64, b: F64, eps: F64) -> Bool {
 	let d = a - b
-	if d < 0.0 {
-		-d <= eps
-	} else {
-		d <= eps
-	}
+	if d < 0.0 { -d <= eps } else { d <= eps }
 }
 
 fun StartsWith(s: String, prefix: String) -> Bool {
-	if prefix.Len() > s.Len() { return false }
+	if prefix.Len() > s.Len() {
+		return false
+	}
 	s.Slice(0, prefix.Len()) == prefix
 }
 
@@ -158,7 +156,10 @@ fun TestLayoutVStackHStackFlexPaddingAlignAndGrid(t: ^testing.Test) {
 	let f1 = ls.AllocateRect(0.0, 0.0)
 	let f2 = ls.AllocateRect(0.0, 0.0)
 	_ = ls.End()
-	t.Assert(ApproxEq(f0.x, 0.0, 0.01) && ApproxEq(f0.width, 100.0, 0.01) && ApproxEq(f0.y, 50.0, 0.01), "FlexHStack slot 0")
+	t.Assert(
+		ApproxEq(f0.x, 0.0, 0.01) && ApproxEq(f0.width, 100.0, 0.01) && ApproxEq(f0.y, 50.0, 0.01),
+		"FlexHStack slot 0"
+	)
 	// Remaining = 400 - 20 - 100 = 280 => 140 each
 	t.Assert(ApproxEq(f1.x, 110.0, 0.01) && ApproxEq(f1.width, 140.0, 0.01), "FlexHStack slot 1")
 	t.Assert(ApproxEq(f2.x, 260.0, 0.01) && ApproxEq(f2.width, 140.0, 0.01), "FlexHStack slot 2")
@@ -839,8 +840,14 @@ fun TestLayoutCacheHitAndInvalidation(t: ^testing.Test) {
 	t.Assert(ui.LayoutCacheHits() > 0, "unchanged frame hits layout cache")
 	t.Equal(ui.LayoutCacheMisses(), 0)
 	t.Equal(ui.LayoutCacheInvalidations(), 0)
-	t.Assert(ApproxEq(s1.label.x, s2.label.x, 0.001) && ApproxEq(s1.label.y, s2.label.y, 0.001), "cached label rect matches")
-	t.Assert(ApproxEq(s1.separator.x, s2.separator.x, 0.001) && ApproxEq(s1.separator.width, s2.separator.width, 0.001), "cached separator rect matches")
+	t.Assert(
+		ApproxEq(s1.label.x, s2.label.x, 0.001) && ApproxEq(s1.label.y, s2.label.y, 0.001),
+		"cached label rect matches"
+	)
+	t.Assert(
+		ApproxEq(s1.separator.x, s2.separator.x, 0.001) && ApproxEq(s1.separator.width, s2.separator.width, 0.001),
+		"cached separator rect matches"
+	)
 	t.Equal(d1.Len(), d2.Len())
 
 	// Text measurement change invalidates affected allocations.
@@ -903,7 +910,10 @@ fun TestLayoutCacheReplayStandaloneAndStructureChange(t: ^testing.Test) {
 	t.Equal(ls.CacheHits(), 3)
 	t.Equal(ls.CacheMisses(), 0)
 	t.Equal(ls.CacheInvalidations(), 0)
-	t.Assert(ApproxEq(a.x, b.x, 0.001) && ApproxEq(a.y, b.y, 0.001) && ApproxEq(a.width, b.width, 0.001), "standalone replay matches")
+	t.Assert(
+		ApproxEq(a.x, b.x, 0.001) && ApproxEq(a.y, b.y, 0.001) && ApproxEq(a.width, b.width, 0.001),
+		"standalone replay matches"
+	)
 
 	ls.InvalidateCache()
 	t.Assert(ls.IsCacheDirty(), "explicit invalidation sets dirty state")
@@ -1000,7 +1010,10 @@ fun TestLayoutCacheFlexSpecsAndMidFrameInvalidation(t: ^testing.Test) {
 	_ = ls.End()
 	_ = ls.End()
 	t.Assert(ApproxEq(a4.width, 90.0, 0.001), "rebuilt frame replays correctly")
-	t.Assert(ls.CacheMisses() == 0 && ls.CacheHits() > 0 && ls.CacheInvalidations() == 0, "frame after repair replays cleanly")
+	t.Assert(
+		ls.CacheMisses() == 0 && ls.CacheHits() > 0 && ls.CacheInvalidations() == 0,
+		"frame after repair replays cleanly"
+	)
 }
 
 @Test
@@ -1094,7 +1107,10 @@ fun TestDraw2dReuseFontColorAndPpmExport(t: ^testing.Test) {
 	t.Assert(Color.AlphaBlend(dstSemi, srcZero) == dstSemi, "Transparent src preserves dst")
 	let dstZero = Color.Rgba(10u8, 20u8, 30u8, 0u8)
 	t.Assert(Color.AlphaBlend(dstZero, srcSemi) == srcSemi, "Transparent dst becomes src")
-	t.Assert(Color.AlphaBlend(dstOpaque, Color.Rgb(1u8, 2u8, 3u8)) == Color.Rgb(1u8, 2u8, 3u8), "Opaque src replaces dst")
+	t.Assert(
+		Color.AlphaBlend(dstOpaque, Color.Rgb(1u8, 2u8, 3u8)) == Color.Rgb(1u8, 2u8, 3u8),
+		"Opaque src replaces dst"
+	)
 
 	// Netpbm P3/P6 export via shared draw2d SurfaceRgba exporters keeps exact bytes.
 	var ppmSurf = SoftwareSurface.NewFilled(2, 1, Color.Rgb(10u8, 20u8, 30u8))

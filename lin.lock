@@ -4,8 +4,8 @@ version = 1
 [[package]]
 name = "draw2d"
 git = "https://github.com/lin-community/draw2d.git"
-requested = "version:>=0.2.0"
-rev = "94516080f387bffd76689baf37b898de5e768240"
+requested = "version:>=0.2.2"
+rev = "4a194a2e600448cb310175b5582b9b1c74d4d077"
 pkg = "lin-community/draw2d"
-version = "0.2.0"
+version = "0.2.2"
 registry = "https://linlang-dev.github.io/packages"

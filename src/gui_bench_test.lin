@@ -1,0 +1,118 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+struct BenchSurfHolder {
+	surf: SoftwareSurface
+	toggle: Bool = false
+}
+
+fun BuildDashboard800x600Scene() -> DrawList {
+	let theme = Theme.Dark()
+	var dl = DrawList.New()
+
+	// Full-frame background + top header + left sidebar.
+	dl.FillRect(Rect.New(0.0, 0.0, 800.0, 600.0), theme.background)
+	dl.FillRect(Rect.New(0.0, 0.0, 800.0, 40.0), theme.panelHeader)
+	dl.FillRect(Rect.New(0.0, 40.0, 160.0, 560.0), theme.surface)
+	dl.StrokeRect(Rect.New(0.0, 40.0, 160.0, 560.0), theme.border, 1.0)
+	dl.Text(Vec2.New(16.0, 14.0), "LIN DASHBOARD", theme.text, 2)
+
+	// 10 sidebar nav rows (30 cmds).
+	var row = 0
+	for row < 10 {
+		let y = 56.0 + row as F64 * 40.0
+		let bg = if row == 2 {
+			theme.accent
+		} else {
+			theme.surfaceAlt
+		}
+		dl.FillRoundedRect(Rect.New(12.0, y, 136.0, 30.0), 6.0, bg)
+		dl.StrokeRect(Rect.New(12.0, y, 136.0, 30.0), theme.border, 1.0)
+		dl.Text(Vec2.New(24.0, y + 10.0), "NAV ITEM", theme.text, 1)
+		row += 1
+	}
+
+	// 12 KPI/chart cards across the main canvas (60 cmds).
+	var card = 0
+	for card < 12 {
+		let col = card % 3
+		let r = card / 3
+		let x = 180.0 + col as F64 * 204.0
+		let y = 56.0 + r as F64 * 132.0
+		dl.FillRoundedRect(Rect.New(x, y, 192.0, 118.0), 8.0, theme.surface)
+		dl.StrokeRect(Rect.New(x, y, 192.0, 118.0), theme.border, 1.0)
+		dl.FillRect(Rect.New(x + 12.0, y + 84.0, 168.0, 18.0), Color.Rgba(56u8, 189u8, 248u8, 110u8))
+		dl.Line(Vec2.New(x + 12.0, y + 72.0), Vec2.New(x + 180.0, y + 36.0), theme.accentHover, 2.0)
+		dl.Text(Vec2.New(x + 12.0, y + 12.0), "KPI METRIC", theme.textMuted, 1)
+		card += 1
+	}
+
+	// Extra telemetry lines and bars (~21 cmds -> ~120 total commands).
+	var b = 0
+	for b < 21 {
+		let x = 180.0 + b as F64 * 28.0
+		dl.FillRect(Rect.New(x, 582.0 - (b % 5) as F64 * 4.0, 20.0, 10.0), theme.success)
+		b += 1
+	}
+
+	// Top-right 120x40 live status bar patch target.
+	dl.PushClip(Rect.New(680.0, 0.0, 120.0, 40.0))
+	dl.FillRect(Rect.New(680.0, 0.0, 120.0, 40.0), theme.panelHeader)
+	dl.FillRoundedRect(Rect.New(686.0, 6.0, 108.0, 28.0), 6.0, theme.accent)
+	dl.Text(Vec2.New(702.0, 16.0), "STATUS OK", theme.accentText, 1)
+	dl.PopClip()
+
+	dl
+}
+
+@Bench
+fun BenchGuiSurfaceNew800x600(b: ^testing.Bench) {
+	let bg = Theme.Dark().background
+	b.SetBytes(800 * 600 * 4)
+	b.Iter(() => {
+		let surf = SoftwareSurface.NewFilled(800, 600, bg)
+		b.Keep(surf.GetPixelU32(400, 300))
+	})
+}
+
+@Bench
+fun BenchGuiClear800x600(b: ^testing.Bench) {
+	let bg = Theme.Dark().background
+	let alt = Theme.Light().background
+	let holder = box BenchSurfHolder{ surf: SoftwareSurface.NewFilled(800, 600, bg) }
+	b.SetBytes(800 * 600 * 4)
+	b.Iter(() => {
+		holder.toggle = !holder.toggle
+		let c = if holder.toggle { bg } else { alt }
+		holder.surf.Clear(c)
+		b.Keep(holder.surf.GetPixelU32(400, 300))
+	})
+}
+
+@Bench
+fun BenchGuiRenderFull800x600(b: ^testing.Bench) {
+	let bg = Theme.Dark().background
+	let dl = BuildDashboard800x600Scene()
+	let holder = box BenchSurfHolder{ surf: SoftwareSurface.NewFilled(800, 600, bg) }
+	b.SetBytes(800 * 600 * 4)
+	b.Iter(() => {
+		holder.surf.Clear(bg)
+		holder.surf.Render(dl)
+		b.Keep(holder.surf.GetPixelU32(720, 20))
+	})
+}
+
+@Bench
+fun BenchGuiRenderDirtyPatch800x600(b: ^testing.Bench) {
+	let bg = Theme.Dark().background
+	let dl = BuildDashboard800x600Scene()
+	let patch = Rect.New(680.0, 0.0, 120.0, 40.0)
+	let holder = box BenchSurfHolder{ surf: SoftwareSurface.NewFilled(800, 600, bg) }
+	holder.surf.Render(dl)
+	b.SetBytes(120 * 40 * 4)
+	b.Iter(() => {
+		let area = holder.surf.RenderDirty(dl, bg, patch)
+		b.Keep(area + holder.surf.GetPixelU32(720, 20) as I64)
+	})
+}

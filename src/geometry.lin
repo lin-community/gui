@@ -4,19 +4,11 @@
 // --- Internal Numeric Helpers ---
 
 fun MinF64(a: F64, b: F64) -> F64 {
-	if a < b {
-		a
-	} else {
-		b
-	}
+	if a < b { a } else { b }
 }
 
 fun MaxF64(a: F64, b: F64) -> F64 {
-	if a > b {
-		a
-	} else {
-		b
-	}
+	if a > b { a } else { b }
 }
 
 fun ClampF64(v: F64, lo: F64, hi: F64) -> F64 {
@@ -30,27 +22,15 @@ fun ClampF64(v: F64, lo: F64, hi: F64) -> F64 {
 }
 
 fun AbsF64(v: F64) -> F64 {
-	if v < 0.0 {
-		-v
-	} else {
-		v
-	}
+	if v < 0.0 { -v } else { v }
 }
 
 fun MinI64(a: I64, b: I64) -> I64 {
-	if a < b {
-		a
-	} else {
-		b
-	}
+	if a < b { a } else { b }
 }
 
 fun MaxI64(a: I64, b: I64) -> I64 {
-	if a > b {
-		a
-	} else {
-		b
-	}
+	if a > b { a } else { b }
 }
 
 fun ClampI64(v: I64, lo: I64, hi: I64) -> I64 {
@@ -64,29 +44,17 @@ fun ClampI64(v: I64, lo: I64, hi: I64) -> I64 {
 }
 
 fun AbsI64(v: I64) -> I64 {
-	if v < 0 {
-		-v
-	} else {
-		v
-	}
+	if v < 0 { -v } else { v }
 }
 
 fun FloorToI64(v: F64) -> I64 {
 	let i = v as I64
-	if i as F64 > v {
-		i - 1
-	} else {
-		i
-	}
+	if i as F64 > v { i - 1 } else { i }
 }
 
 fun CeilToI64(v: F64) -> I64 {
 	let i = v as I64
-	if i as F64 < v {
-		i + 1
-	} else {
-		i
-	}
+	if i as F64 < v { i + 1 } else { i }
 }
 
 fun RoundToI64(v: F64) -> I64 {
@@ -233,7 +201,9 @@ def Rect {
 	}
 
 	pub fun ContainsXY(self, px: F64, py: F64) -> Bool {
-		if self.IsEmpty() { return false }
+		if self.IsEmpty() {
+			return false
+		}
 		px >= self.x && px < self.x + self.width && py >= self.y && py < self.y + self.height
 	}
 
@@ -247,7 +217,9 @@ def Rect {
 		let y0 = MaxF64(self.y, other.y)
 		let x1 = MinF64(self.Right(), other.Right())
 		let y1 = MinF64(self.Bottom(), other.Bottom())
-		if x1 <= x0 || y1 <= y0 { return Rect.New(x0, y0, 0.0, 0.0) }
+		if x1 <= x0 || y1 <= y0 {
+			return Rect.New(x0, y0, 0.0, 0.0)
+		}
 		Rect.New(x0, y0, x1 - x0, y1 - y0)
 	}
 

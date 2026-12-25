@@ -101,7 +101,9 @@ def DrawList {
 	}
 
 	pub fun Get(self, index: I64) -> ?DrawCmd {
-		if index < 0 || index >= self.commands.Len() { return .None }
+		if index < 0 || index >= self.commands.Len() {
+			return .None
+		}
 		.Some(self.commands[index])
 	}
 
@@ -111,22 +113,30 @@ def DrawList {
 
 	pub fun CurrentClip(self) -> ?Rect {
 		let n = self.clipStack.Len()
-		if n == 0 { return .None }
+		if n == 0 {
+			return .None
+		}
 		.Some(self.clipStack[n - 1])
 	}
 
 	pub fun FillRect(var self, rect: Rect, color: Color) {
-		if rect.IsEmpty() || color.a == 0u8 { return }
+		if rect.IsEmpty() || color.a == 0u8 {
+			return
+		}
 		self.commands.Push(DrawCmd.FillRect{ rect: rect; color: color })
 	}
 
 	pub fun StrokeRect(var self, rect: Rect, color: Color, thickness: F64) {
-		if rect.IsEmpty() || color.a == 0u8 || thickness <= 0.0 { return }
+		if rect.IsEmpty() || color.a == 0u8 || thickness <= 0.0 {
+			return
+		}
 		self.commands.Push(DrawCmd.StrokeRect{ rect: rect; color: color; thickness: thickness })
 	}
 
 	pub fun FillRoundedRect(var self, rect: Rect, radius: F64, color: Color) {
-		if rect.IsEmpty() || color.a == 0u8 { return }
+		if rect.IsEmpty() || color.a == 0u8 {
+			return
+		}
 		let r = MaxF64(0.0, radius)
 		if r <= 0.0 {
 			self.commands.Push(DrawCmd.FillRect{ rect: rect; color: color })
@@ -136,7 +146,9 @@ def DrawList {
 	}
 
 	pub fun Line(var self, start: Vec2, end: Vec2, color: Color, thickness: F64) {
-		if color.a == 0u8 || thickness <= 0.0 { return }
+		if color.a == 0u8 || thickness <= 0.0 {
+			return
+		}
 		self.commands.Push(DrawCmd.Line{
 			start: start
 			end: end
@@ -146,7 +158,9 @@ def DrawList {
 	}
 
 	pub fun Text(var self, pos: Vec2, text: String, color: Color, scale: I64) {
-		if text.Len() == 0 || color.a == 0u8 || scale <= 0 { return }
+		if text.Len() == 0 || color.a == 0u8 || scale <= 0 {
+			return
+		}
 		self.commands.Push(DrawCmd.Text{
 			pos: pos
 			text: text
@@ -188,7 +202,9 @@ pub fun Font5x7Pixel(ch: U8, col: I64, row: I64) -> Bool {
 
 /// Measures the pixel width of single- or multi-line `text` at integer `scale >= 1`.
 pub fun MeasureTextWidth(text: String, scale: I64) -> F64 {
-	if scale <= 0 || text.Len() == 0 { return 0.0 }
+	if scale <= 0 || text.Len() == 0 {
+		return 0.0
+	}
 	var maxCols = 0
 	var cols = 0
 	var i = 0
@@ -207,7 +223,9 @@ pub fun MeasureTextWidth(text: String, scale: I64) -> F64 {
 	if cols > maxCols {
 		maxCols = cols
 	}
-	if maxCols == 0 { return 0.0 }
+	if maxCols == 0 {
+		return 0.0
+	}
 	((maxCols * FONT_5X7_ADVANCE_X - 1) * scale) as F64
 }
 
@@ -234,8 +252,12 @@ def TextMeasureCache {
 
 	/// Returns cached `(width, height)` for `text` at `scale`, measuring and storing on miss.
 	pub fun Measure(var self, text: String, scale: I64) -> Vec2 {
-		if scale <= 0 || text.Len() == 0 { return Vec2.Zero() }
-		if text.Len() > 128 { return MeasureText(text, scale) }
+		if scale <= 0 || text.Len() == 0 {
+			return Vec2.Zero()
+		}
+		if text.Len() > 128 {
+			return MeasureText(text, scale)
+		}
 		let key = scale.ToString() + ":" + text
 		match self.entries.Get(key) {
 			.Some(v) => v

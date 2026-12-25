@@ -1,0 +1,391 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun LcgNext(var state: U64) -> U64 {
+	state = state * 6364136223846793005u64 + 1442695040888963407u64
+	state
+}
+
+fun LcgRange(var state: U64, hi: I64) -> I64 {
+	if hi <= 0 {
+		return 0
+	}
+	let v = LcgNext(var state) >> 32u64
+	(v % hi as U64) as I64
+}
+
+fun AbsDiffU8(a: U8, b: U8) -> I64 {
+	let d = a as I64 - b as I64
+	if d < 0 { -d } else { d }
+}
+
+fun ChannelDiffMax(a: Color, b: Color) -> I64 {
+	var m = AbsDiffU8(a.r, b.r)
+	let dg = AbsDiffU8(a.g, b.g)
+	if dg > m {
+		m = dg
+	}
+	let db = AbsDiffU8(a.b, b.b)
+	if db > m {
+		m = db
+	}
+	let da = AbsDiffU8(a.a, b.a)
+	if da > m {
+		m = da
+	}
+	m
+}
+
+fun NaiveAlphaBlend(dst: Color, src: Color) -> Color {
+	let sa = src.a as I64
+	if sa <= 0 {
+		return dst
+	}
+	if sa >= 255 {
+		return src
+	}
+	let da = dst.a as I64
+	if da <= 0 {
+		return src
+	}
+	let invSa = 255 - sa
+	if da >= 255 {
+		let r = (src.r as I64 * sa + dst.r as I64 * invSa + 127) / 255
+		let g = (src.g as I64 * sa + dst.g as I64 * invSa + 127) / 255
+		let b = (src.b as I64 * sa + dst.b as I64 * invSa + 127) / 255
+		return Color.Rgba(r as U8, g as U8, b as U8, 255u8)
+	}
+	let sw = sa * 255
+	let dw = da * invSa
+	let outA255 = sw + dw
+	if outA255 <= 0 {
+		return Color.Transparent()
+	}
+	let r = (src.r as I64 * sw + dst.r as I64 * dw + outA255 / 2) / outA255
+	let g = (src.g as I64 * sw + dst.g as I64 * dw + outA255 / 2) / outA255
+	let b = (src.b as I64 * sw + dst.b as I64 * dw + outA255 / 2) / outA255
+	let a = (outA255 + 127) / 255
+	Color.Rgba(r as U8, g as U8, b as U8, a as U8)
+}
+
+fun RelativeLuminance(c: Color) -> F64 {
+	0.2126 * (c.r as F64 / 255.0) + 0.7152 * (c.g as F64 / 255.0) + 0.0722 * (c.b as F64 / 255.0)
+}
+
+fun BuildDirtyTestScene() -> DrawList {
+	let theme = Theme.Dark()
+	var dl = DrawList.New()
+	dl.FillRect(Rect.New(0.0, 0.0, 160.0, 120.0), theme.background)
+	dl.FillRoundedRect(Rect.New(8.0, 8.0, 68.0, 48.0), 8.0, theme.surface)
+	dl.StrokeRect(Rect.New(8.0, 8.0, 68.0, 48.0), theme.borderFocused, 2.0)
+	dl.FillRect(Rect.New(20.0, 20.0, 44.0, 18.0), Color.Rgba(56u8, 189u8, 248u8, 160u8))
+	dl.Line(Vec2.New(4.0, 110.0), Vec2.New(150.0, 16.0), Color.Cyan(), 2.5)
+	dl.Text(Vec2.New(14.0, 32.0), "STATUS OK", theme.text, 1)
+
+	dl.PushClip(Rect.New(82.0, 12.0, 66.0, 80.0))
+	dl.FillRoundedRect(Rect.New(76.0, 6.0, 80.0, 96.0), 10.0, theme.surfaceAlt)
+	dl.PushClip(Rect.New(90.0, 24.0, 48.0, 48.0))
+	dl.FillRect(Rect.New(80.0, 16.0, 80.0, 80.0), Color.Rgba(239u8, 68u8, 68u8, 128u8))
+	dl.Line(Vec2.New(84.0, 20.0), Vec2.New(146.0, 84.0), Color.Yellow(), 2.0)
+	dl.PopClip()
+	dl.Text(Vec2.New(88.0, 76.0), "CLIP", theme.success, 1)
+	dl.PopClip()
+
+	dl.StrokeRect(Rect.New(10.0, 68.0, 60.0, 40.0), theme.warning, 1.5)
+	dl.FillRect(Rect.New(14.0, 74.0, 24.0, 24.0), theme.accent)
+	dl
+}
+
+fun RectsApproxEqual(a: Rect, b: Rect) -> Bool {
+	AbsF64(a.x - b.x) < 1e-6 && AbsF64(a.y - b.y) < 1e-6 && AbsF64(a.width - b.width) < 1e-6 &&
+		AbsF64(a.height - b.height) < 1e-6
+}
+
+@Test
+fun TestDirtyRectTrackingAndPromotion(t: ^testing.Test) {
+	var surf = SoftwareSurface.NewWithOptions(200, 100, Color.Black(), RenderOptions.WithDpiScale(2.0))
+	t.Assert(surf.DirtyRect().IsEmpty(), "new surface starts clean")
+
+	// Logical (10, 5, 20, 10) scales to physical (20, 10, 40, 20).
+	surf.MarkDirty(Rect.New(10.0, 5.0, 20.0, 10.0))
+	t.Assert(RectsApproxEqual(surf.DirtyRect(), Rect.New(20.0, 10.0, 40.0, 20.0)), "MarkDirty scales by dpiScale")
+
+	// Merge adjacent/overlapping rect: logical (25, 10, 20, 10) -> physical (50, 20, 40, 20).
+	surf.MarkDirty(Rect.New(25.0, 10.0, 20.0, 10.0))
+	t.Assert(RectsApproxEqual(surf.DirtyRect(), Rect.New(20.0, 10.0, 70.0, 30.0)), "MarkDirty unions rects")
+
+	// ClearDirty resets to empty.
+	surf.ClearDirty()
+	t.Assert(surf.DirtyRect().IsEmpty(), "ClearDirty clears accumulated rect")
+
+	// >70% coverage promotes to full physical surface bounds (200x100).
+	surf.MarkDirty(Rect.New(0.0, 0.0, 40.0, 25.0))
+	surf.MarkDirty(Rect.New(55.0, 25.0, 45.0, 25.0))
+	t.Assert(
+		RectsApproxEqual(surf.DirtyRect(), Rect.New(0.0, 0.0, 200.0, 100.0)),
+		"dirty area >70% promotes to full screen"
+	)
+
+	// Resize resets dirtyRect and clipStack while preserving render options.
+	surf.PushClip(Rect.New(0.0, 0.0, 50.0, 50.0))
+	surf.Resize(120, 80, Color.Black())
+	t.Assert(surf.DirtyRect().IsEmpty(), "Resize clears dirtyRect")
+	t.Assert(!surf.UseAntiAliasing() == false && surf.DpiScale() == 2.0, "Resize preserves options")
+	t.Assert(RectsApproxEqual(surf.ActiveClip(), Rect.New(0.0, 0.0, 120.0, 80.0)), "Resize resets clipStack")
+}
+
+@Test
+fun TestSurfaceBoundsCloneAndAdversarialDirtyInputs(t: ^testing.Test) {
+	// Invalid/oversized dimensions yield safe 0x0 surfaces without panic/OOM.
+	let neg = SoftwareSurface.NewWithOptions(-10, 50, Color.Red(), RenderOptions.Default())
+	t.Equal(neg.Width(), 0)
+	t.Equal(neg.Height(), 0)
+	let zero = SoftwareSurface.NewFilled(0, 100, Color.Blue())
+	t.Equal(zero.Width(), 0)
+	t.Equal(zero.Height(), 0)
+	let hugeSide = SoftwareSurface.NewFilled(20000, 16, Color.Green())
+	t.Equal(hugeSide.Width(), 0)
+	t.Equal(hugeSide.Height(), 0)
+	let hugePixels = SoftwareSurface.NewFilled(16384, 16384, Color.White())
+	t.Equal(hugePixels.Width(), 0)
+	t.Equal(hugePixels.Height(), 0)
+
+	// NaN / Inf / negative dpiScale normalize safely to 1.0.
+	let zeroF = 0.0
+	let oneF = 1.0
+	let nan = zeroF / zeroF
+	let inf = oneF / zeroF
+	let optsNan = RenderOptions.New(true, nan)
+	t.Equal(optsNan.dpiScale, 1.0)
+	let optsInf = RenderOptions.WithDpiScale(inf)
+	t.Equal(optsInf.dpiScale, 1.0)
+	let optsNeg = RenderOptions.WithDpiScale(-3.0)
+	t.Equal(optsNeg.dpiScale, 1.0)
+
+	// Adversarial dirty rects are filtered or clamped without crashing.
+	var surf = SoftwareSurface.NewFilled(64, 64, Color.Rgb(10u8, 20u8, 30u8))
+	surf.MarkDirty(Rect.New(nan, 0.0, 10.0, 10.0))
+	surf.MarkDirty(Rect.New(0.0, inf, 10.0, 10.0))
+	surf.MarkDirty(Rect.New(0.0, 0.0, nan, 10.0))
+	surf.MarkDirty(Rect.New(0.0, 0.0, 10.0, -5.0))
+	surf.MarkDirty(Rect.New(-100.0, -100.0, 20.0, 20.0))
+	surf.MarkDirty(Rect.New(100.0, 100.0, 20.0, 20.0))
+	t.Assert(surf.DirtyRect().IsEmpty(), "non-finite/empty/offscreen dirty rects ignored")
+
+	var dl = DrawList.New()
+	dl.FillRect(Rect.New(0.0, 0.0, 64.0, 64.0), Color.Red())
+	t.Equal(surf.RenderDirty(dl, Color.Black(), Rect.New(nan, 0.0, 10.0, 10.0)), 0)
+	t.Equal(surf.RenderDirty(dl, Color.Black(), Rect.New(inf, 0.0, 10.0, 10.0)), 0)
+	t.Equal(surf.RenderDirty(dl, Color.Black(), Rect.New(-50.0, -50.0, 10.0, 10.0)), 0)
+	t.Equal(surf.RenderDirty(dl, Color.Black(), Rect.New(200.0, 200.0, 10.0, 10.0)), 0)
+	// Huge finite rect clamps to surface bounds (64x64 = 4096 pixels).
+	t.Equal(surf.RenderDirty(dl, Color.Black(), Rect.New(-1e9, -1e9, 2e9, 2e9)), 64 * 64)
+
+	// Deep copy independence of Clone.
+	var orig = SoftwareSurface.NewFilled(32, 32, Color.Blue())
+	orig.MarkDirty(Rect.New(4.0, 4.0, 8.0, 8.0))
+	orig.PushClip(Rect.New(2.0, 2.0, 20.0, 20.0))
+	var cloned = orig.Clone()
+	cloned.FillRect(Rect.New(4.0, 4.0, 8.0, 8.0), Color.Red())
+	cloned.ClearDirty()
+	cloned.PopClip()
+	t.Assert(orig.GetPixel(6, 6) == Color.Blue(), "mutating clone does not modify original pixels")
+	t.Assert(cloned.GetPixel(6, 6) == Color.Red(), "clone retains its own mutated pixel")
+	t.Assert(!orig.DirtyRect().IsEmpty(), "clearing clone dirtyRect does not affect original")
+	t.Assert(
+		RectsApproxEqual(orig.ActiveClip(), Rect.New(2.0, 2.0, 20.0, 20.0)),
+		"popping clone clip does not affect original"
+	)
+
+	// Unbalanced PushClip/PopClip inside DrawList never escapes dirtyRect or leaks clipStack depth.
+	var unbal = DrawList.New()
+	unbal.PopClip()
+	unbal.PopClip()
+	unbal.FillRect(Rect.New(0.0, 0.0, 64.0, 64.0), Color.Green())
+	unbal.PushClip(Rect.New(0.0, 0.0, 64.0, 64.0))
+	unbal.PushClip(Rect.New(4.0, 4.0, 10.0, 10.0))
+	var guarded = SoftwareSurface.NewFilled(64, 64, Color.Black())
+	guarded.PushClip(Rect.New(0.0, 0.0, 64.0, 64.0))
+	let drawn = guarded.RenderDirty(unbal, Color.Black(), Rect.New(10.0, 10.0, 12.0, 12.0))
+	t.Equal(drawn, 144)
+	t.Assert(guarded.GetPixel(5, 5) == Color.Black(), "unbalanced PopClip cannot escape dirtyRect")
+	t.Assert(guarded.GetPixel(15, 15) == Color.Green(), "pixels inside dirtyRect are drawn")
+	t.Assert(
+		RectsApproxEqual(guarded.ActiveClip(), Rect.New(0.0, 0.0, 64.0, 64.0)),
+		"clipStack restored after unbalanced DrawList"
+	)
+}
+
+@Test
+fun TestDifferentialRenderDirtyVsFull(t: ^testing.Test) {
+	let w = 160
+	let h = 120
+	let bg = Color.Rgb(11u8, 18u8, 32u8)
+	let sentinel = Color.Rgb(250u8, 12u8, 199u8)
+	let dl = BuildDirtyTestScene()
+
+	var fullSurf = SoftwareSurface.NewFilled(w, h, bg)
+	fullSurf.Render(dl)
+
+	// Empty DrawList still clears dirtyRect to bg and returns exact area.
+	var emptySurf = SoftwareSurface.NewFilled(w, h, sentinel)
+	let emptyDl = DrawList.New()
+	let cleared = emptySurf.RenderDirty(emptyDl, bg, Rect.New(10.0, 10.0, 20.0, 15.0))
+	t.Equal(cleared, 300)
+	t.Assert(emptySurf.GetPixel(15, 15) == bg, "empty DrawList clears dirty patch")
+	t.Assert(emptySurf.GetPixel(9, 15) == sentinel, "outside dirty patch remains untouched")
+
+	// 200 deterministic random dirty rectangles compared pixel-for-pixel against full render.
+	var rng = 0x9E3779B97F4A7C15u64
+	var trial = 0
+	for trial < 200 {
+		let rx = LcgRange(var rng, w) as F64
+		let ry = LcgRange(var rng, h) as F64
+		let rw = (1 + LcgRange(var rng, 64)) as F64
+		let rh = (1 + LcgRange(var rng, 48)) as F64
+		let dirty = Rect.New(rx, ry, rw, rh)
+		var patchSurf = SoftwareSurface.NewFilled(w, h, sentinel)
+		let area = patchSurf.RenderDirty(dl, bg, dirty)
+		let clip = RectToIntClip(SanitizeDirtyRect(dirty, w, h), w, h)
+		t.Equal(area, IntClipArea(clip))
+
+		var y = clip.y0
+		for y < clip.y1 {
+			var x = clip.x0
+			for x < clip.x1 {
+				let got = patchSurf.GetPixelU32(x, y)
+				let want = fullSurf.GetPixelU32(x, y)
+				if got != want {
+					t.Assert(false, "RenderDirty mismatch trial=${trial} at (${x}, ${y})")
+				}
+				x += 1
+			}
+			y += 1
+		}
+		// Spot-check untouched sentinel pixels immediately outside the dirty boundary.
+		if clip.x0 > 0 {
+			t.Assert(patchSurf.GetPixelU32(clip.x0 - 1, clip.y0) == sentinel.ToU32(), "left sentinel untouched")
+		}
+		if clip.x1 < w {
+			t.Assert(patchSurf.GetPixelU32(clip.x1, clip.y0) == sentinel.ToU32(), "right sentinel untouched")
+		}
+		if clip.y0 > 0 {
+			t.Assert(patchSurf.GetPixelU32(clip.x0, clip.y0 - 1) == sentinel.ToU32(), "top sentinel untouched")
+		}
+		if clip.y1 < h {
+			t.Assert(patchSurf.GetPixelU32(clip.x0, clip.y1) == sentinel.ToU32(), "bottom sentinel untouched")
+		}
+		trial += 1
+	}
+}
+
+@Test
+fun TestDifferentialFillRectDelegation(t: ^testing.Test) {
+	var rng = 0x123456789ABCDEF0u64
+	var surf = SoftwareSurface.NewFilled(8, 8, Color.Transparent())
+	var i = 0
+	for i < 200 {
+		let dst = if i % 4 == 0 {
+			Color.Rgb(LcgRange(var rng, 256) as U8, LcgRange(var rng, 256) as U8, LcgRange(var rng, 256) as U8)
+		} else {
+			Color.Rgba(
+				LcgRange(var rng, 256) as U8,
+				LcgRange(var rng, 256) as U8,
+				LcgRange(var rng, 256) as U8,
+				LcgRange(var rng, 256) as U8
+			)
+		}
+		let src = if i % 5 == 0 {
+			Color.Rgb(LcgRange(var rng, 256) as U8, LcgRange(var rng, 256) as U8, LcgRange(var rng, 256) as U8)
+		} else if i % 11 == 0 {
+			Color.Rgba(LcgRange(var rng, 256) as U8, LcgRange(var rng, 256) as U8, LcgRange(var rng, 256) as U8, 0u8)
+		} else {
+			Color.Rgba(
+				LcgRange(var rng, 256) as U8,
+				LcgRange(var rng, 256) as U8,
+				LcgRange(var rng, 256) as U8,
+				LcgRange(var rng, 256) as U8
+			)
+		}
+		surf.Clear(dst)
+		surf.FillRect(Rect.New(2.0, 2.0, 4.0, 4.0), src)
+		let got = surf.GetPixel(3, 3)
+		let want = NaiveAlphaBlend(dst, src)
+		if src.a == 255u8 || src.a == 0u8 {
+			t.Equal(got.ToU32(), want.ToU32())
+		} else {
+			t.Assert(ChannelDiffMax(got, want) <= 1, "FillRect SWAR blend matches reference within 1 LSB")
+		}
+		// Uncovered pixel stays dst.
+		t.Equal(surf.GetPixelU32(0, 0), dst.ToU32())
+		i += 1
+	}
+}
+
+@Test
+fun TestThemeContrastAndRoundedRectDirtyVisuals(t: ^testing.Test) {
+	// 21b §2.1 visual check: Dark and Light themes must maintain clear luminance separation.
+	let dark = Theme.Dark()
+	let light = Theme.Light()
+	let darkLumDiff = RelativeLuminance(dark.text) - RelativeLuminance(dark.background)
+	let lightLumDiff = RelativeLuminance(light.background) - RelativeLuminance(light.text)
+	t.Assert(darkLumDiff > 0.6, "dark theme text-to-background contrast is strong")
+	t.Assert(lightLumDiff > 0.6, "light theme text-to-background contrast is strong")
+
+	// FillRoundedRectAA drawn through RenderDirty shows smooth partial coverage and no fringe bleed.
+	let bg = dark.background
+	let fg = dark.accent
+	var dl = DrawList.New()
+	dl.FillRoundedRect(Rect.New(16.0, 16.0, 48.0, 32.0), 10.0, fg)
+	var fullSurf = SoftwareSurface.NewFilled(80, 64, bg)
+	fullSurf.Render(dl)
+
+	// Render the corner patch containing the rounded edge via RenderDirty.
+	let cornerPatch = Rect.New(14.0, 14.0, 18.0, 18.0)
+	var dirtySurf = SoftwareSurface.NewFilled(80, 64, bg)
+	_ = dirtySurf.RenderDirty(dl, bg, cornerPatch)
+	var partial = 0
+	var y = 14
+	for y < 32 {
+		var x = 14
+		for x < 32 {
+			let p = dirtySurf.GetPixelU32(x, y)
+			t.Equal(p, fullSurf.GetPixelU32(x, y))
+			if p != bg.ToU32() && p != fg.ToU32() {
+				partial += 1
+			}
+			x += 1
+		}
+		y += 1
+	}
+	t.Assert(partial > 0, "RenderDirty preserves AA rounded corner partial coverage")
+	t.Assert(dirtySurf.GetPixel(13, 20) == bg, "no AA bleed outside dirtyRect")
+}
+
+@Test
+fun TestStressResizeAndRenderDirty800x600(t: ^testing.Test) {
+	let bg = Color.Rgb(15u8, 23u8, 42u8)
+	var surf = SoftwareSurface.NewFilled(800, 600, bg)
+	var dl = DrawList.New()
+	dl.FillRoundedRect(Rect.New(680.0, 0.0, 120.0, 40.0), 6.0, Color.Rgb(30u8, 41u8, 59u8))
+	dl.FillRect(Rect.New(690.0, 10.0, 100.0, 20.0), Color.Cyan())
+	dl.Text(Vec2.New(694.0, 14.0), "60 FPS", Color.Black(), 1)
+
+	let patch = Rect.New(680.0, 0.0, 120.0, 40.0)
+	var r = 0
+	for r < 10 {
+		surf.Resize(800, 600, bg)
+		t.Equal(surf.Width(), 800)
+		t.Equal(surf.Height(), 600)
+		r += 1
+	}
+	var frame = 0
+	for frame < 500 {
+		let area = surf.RenderDirty(dl, bg, patch)
+		t.Equal(area, 120 * 40)
+		frame += 1
+	}
+	t.Assert(surf.GetPixel(10, 10) == bg, "background outside status bar stays clean")
+	t.Assert(surf.GetPixel(691, 11) == Color.Cyan(), "status bar patch updated cleanly")
+}

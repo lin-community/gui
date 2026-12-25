@@ -1,6 +1,7 @@
 //! `SoftwareSurface` primitive rasterizers: rounded rectangles and lines (delegating to
-//! `draw2d@0.2.0` SDF `*AA` primitives when `useAntiAliasing` is enabled, with legacy
-//! pixel-exact fallbacks) plus built-in 5x7 ASCII bitmap text rendering.
+//! `draw2d@0.2.2` SDF `*AA` primitives when `useAntiAliasing` is enabled, with legacy
+//! pixel-exact fallbacks) plus built-in 5x7 ASCII bitmap text rendering. All `*On` helpers
+//! reuse an outer `fixed` `draw2d.SurfaceRgba` view to avoid per-command pinning.
 
 import draw2d
 
@@ -8,56 +9,69 @@ def SoftwareSurface {
 	/// Fills a rounded rectangle with clamped corner radius `radius`.
 	/// Uses `draw2d.SurfaceRgba.FillRoundedRectAA` when `useAntiAliasing` is enabled.
 	pub fun FillRoundedRect(var self, rect: Rect, radius: F64, color: Color) {
-		if rect.IsEmpty() || color.a == 0u8 { return }
-		let maxR = MinF64(rect.width * 0.5, rect.height * 0.5)
-		let r = ClampF64(radius, 0.0, maxR)
-		if r <= 0.0 {
-			self.FillRect(rect, color)
+		if rect.IsEmpty() || color.a == 0u8 || self.width <= 0 || self.height <= 0 {
 			return
 		}
-		if self.useAntiAliasing {
-			self.FillRoundedRectAA(rect, r, color)
-			return
-		}
-		if r < 1.0 {
-			self.FillRect(rect, color)
-			return
-		}
-		self.FillRoundedRectAliased(rect, r, color)
-	}
-
-	fun FillRoundedRectAA(var self, rect: Rect, r: F64, color: Color) {
-		let c = RectToIntClip(self.ActiveClip(), self.width, self.height)
-		if c.x1 <= c.x0 || c.y1 <= c.y0 || self.width <= 0 || self.height <= 0 {
+		let clip = RectToIntClip(self.ActiveClip(), self.width, self.height)
+		if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
 			return
 		}
 		let px = self.pixels
 		let w = self.width
 		let h = self.height
-		if px.Len() < w * h { return }
-		let packed = color.ToU32()
+		if px.Len() < w * h {
+			return
+		}
 		fixed (px) {
 			// SAFETY: `px` is pinned by `fixed` and verified to hold at least `w * h` elements.
 			var surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
-			surf.SetClip(draw2d.ClipRect.New(c.x0, c.y0, c.x1 - c.x0, c.y1 - c.y0))
-			surf.FillRoundedRectAA(rect.x, rect.y, rect.width, rect.height, r, packed)
+			surf.SetClip(IntClipToDraw2d(clip))
+			self.FillRoundedRectOn(var surf, rect, radius, color, clip)
 		}
 	}
 
-	fun FillRoundedRectAliased(var self, rect: Rect, r: F64, color: Color) {
-		let clipped = self.ActiveClip().Intersect(rect)
-		let c = RectToIntClip(clipped, self.width, self.height)
-		if c.x1 <= c.x0 || c.y1 <= c.y0 { return }
+	fun FillRoundedRectOn(self, var surf: draw2d.SurfaceRgba, rect: Rect, radius: F64, color: Color, clip: IntClip) {
+		if rect.IsEmpty() || color.a == 0u8 || clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+			return
+		}
+		let maxR = MinF64(rect.width * 0.5, rect.height * 0.5)
+		let r = ClampF64(radius, 0.0, maxR)
+		if r <= 0.0 {
+			self.FillRectOn(var surf, rect, color, clip)
+			return
+		}
+		if self.useAntiAliasing {
+			surf.FillRoundedRectAA(rect.x, rect.y, rect.width, rect.height, r, color.ToU32())
+			return
+		}
+		if r < 1.0 {
+			self.FillRectOn(var surf, rect, color, clip)
+			return
+		}
+		self.FillRoundedRectAliasedOn(var surf, rect, r, color, clip)
+	}
+
+	fun FillRoundedRectAliasedOn(self, var surf: draw2d.SurfaceRgba, rect: Rect, r: F64, color: Color, clip: IntClip) {
+		let rc = RectToIntClip(rect, self.width, self.height)
+		let x0 = MaxI64(rc.x0, clip.x0)
+		let y0 = MaxI64(rc.y0, clip.y0)
+		let x1 = MinI64(rc.x1, clip.x1)
+		let y1 = MinI64(rc.y1, clip.y1)
+		if x1 <= x0 || y1 <= y0 {
+			return
+		}
 		let leftCenter = rect.x + r
 		let rightCenter = rect.Right() - r
 		let topCenter = rect.y + r
 		let bottomCenter = rect.Bottom() - r
 		let rSq = r * r
-		var y = c.y0
-		for y < c.y1 {
+		let packed = color.ToU32()
+		let opaque = color.a == 255u8
+		var y = y0
+		for y < y1 {
 			let py = y as F64 + 0.5
-			var x = c.x0
-			for x < c.x1 {
+			var x = x0
+			for x < x1 {
 				let px = x as F64 + 0.5
 				var inside = true
 				if px < leftCenter && py < topCenter {
@@ -78,7 +92,11 @@ def SoftwareSurface {
 					inside = dx * dx + dy * dy <= rSq
 				}
 				if inside {
-					self.BlendPixelUnchecked(x, y, color)
+					if opaque {
+						surf.SetPixel(x, y, packed)
+					} else {
+						surf.BlendPixel(x, y, packed)
+					}
 				}
 				x += 1
 			}
@@ -89,32 +107,55 @@ def SoftwareSurface {
 	/// Draws a clipped line from `start` to `end` with pixel `thickness`.
 	/// Uses `draw2d.SurfaceRgba.DrawLineAA` when `useAntiAliasing` is enabled.
 	pub fun DrawLine(var self, start: Vec2, end: Vec2, color: Color, thickness: F64) {
-		if color.a == 0u8 || thickness <= 0.0 { return }
-		let clip = RectToIntClip(self.ActiveClip(), self.width, self.height)
-		if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 { return }
-		if self.useAntiAliasing {
-			self.DrawLineAA(start, end, color, thickness, clip)
+		if color.a == 0u8 || !(thickness > 0.0) || self.width <= 0 || self.height <= 0 {
 			return
 		}
-		self.DrawLineAliased(start, end, color, thickness, clip)
-	}
-
-	fun DrawLineAA(var self, start: Vec2, end: Vec2, color: Color, thickness: F64, clip: IntClip) {
-		if self.width <= 0 || self.height <= 0 { return }
+		let clip = RectToIntClip(self.ActiveClip(), self.width, self.height)
+		if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+			return
+		}
 		let px = self.pixels
 		let w = self.width
 		let h = self.height
-		if px.Len() < w * h { return }
-		let packed = color.ToU32()
+		if px.Len() < w * h {
+			return
+		}
 		fixed (px) {
 			// SAFETY: `px` is pinned by `fixed` and verified to hold at least `w * h` elements.
 			var surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
-			surf.SetClip(draw2d.ClipRect.New(clip.x0, clip.y0, clip.x1 - clip.x0, clip.y1 - clip.y0))
-			surf.DrawLineAA(start.x, start.y, end.x, end.y, thickness, packed)
+			surf.SetClip(IntClipToDraw2d(clip))
+			self.DrawLineOn(var surf, start, end, color, thickness, clip)
 		}
 	}
 
-	fun DrawLineAliased(var self, start: Vec2, end: Vec2, color: Color, thickness: F64, clip: IntClip) {
+	fun DrawLineOn(
+		self,
+		var surf: draw2d.SurfaceRgba,
+		start: Vec2,
+		end: Vec2,
+		color: Color,
+		thickness: F64,
+		clip: IntClip
+	) {
+		if color.a == 0u8 || !(thickness > 0.0) || clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+			return
+		}
+		if self.useAntiAliasing {
+			surf.DrawLineAA(start.x, start.y, end.x, end.y, thickness, color.ToU32())
+			return
+		}
+		self.DrawLineAliasedOn(var surf, start, end, color, thickness, clip)
+	}
+
+	fun DrawLineAliasedOn(
+		self,
+		var surf: draw2d.SurfaceRgba,
+		start: Vec2,
+		end: Vec2,
+		color: Color,
+		thickness: F64,
+		clip: IntClip
+	) {
 		var x0 = RoundToI64(start.x)
 		var y0 = RoundToI64(start.y)
 		let x1 = RoundToI64(end.x)
@@ -126,10 +167,16 @@ def SoftwareSurface {
 		var err = dx + dy
 		let thick = MaxI64(1, RoundToI64(thickness))
 		let half = thick / 2
+		let packed = color.ToU32()
+		let opaque = color.a == 255u8
 		for true {
 			if thick == 1 {
 				if x0 >= clip.x0 && x0 < clip.x1 && y0 >= clip.y0 && y0 < clip.y1 {
-					self.BlendPixelUnchecked(x0, y0, color)
+					if opaque {
+						surf.SetPixel(x0, y0, packed)
+					} else {
+						surf.BlendPixel(x0, y0, packed)
+					}
 				}
 			} else {
 				var oy = -half
@@ -139,14 +186,20 @@ def SoftwareSurface {
 						let px = x0 + ox
 						let py = y0 + oy
 						if px >= clip.x0 && px < clip.x1 && py >= clip.y0 && py < clip.y1 {
-							self.BlendPixelUnchecked(px, py, color)
+							if opaque {
+								surf.SetPixel(px, py, packed)
+							} else {
+								surf.BlendPixel(px, py, packed)
+							}
 						}
 						ox += 1
 					}
 					oy += 1
 				}
 			}
-			if x0 == x1 && y0 == y1 { break }
+			if x0 == x1 && y0 == y1 {
+				break
+			}
 			let e2 = 2 * err
 			if e2 >= dy {
 				err += dy
@@ -161,33 +214,64 @@ def SoftwareSurface {
 
 	/// Draws a single 5x7 ASCII glyph at `(x, y)` with integer `scale >= 1`.
 	pub fun DrawChar(var self, x: I64, y: I64, ch: U8, color: Color, scale: I64) {
-		if scale <= 0 || color.a == 0u8 { return }
+		if scale <= 0 || color.a == 0u8 || self.width <= 0 || self.height <= 0 {
+			return
+		}
 		let clip = RectToIntClip(self.ActiveClip(), self.width, self.height)
-		if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 { return }
+		if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+			return
+		}
+		let px = self.pixels
+		let w = self.width
+		let h = self.height
+		if px.Len() < w * h {
+			return
+		}
+		fixed (px) {
+			// SAFETY: `px` is pinned by `fixed` and verified to hold at least `w * h` elements.
+			var surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			surf.SetClip(IntClipToDraw2d(clip))
+			self.DrawCharOn(var surf, x, y, ch, color, scale, clip)
+		}
+	}
+
+	fun DrawCharOn(
+		self,
+		var surf: draw2d.SurfaceRgba,
+		x: I64,
+		y: I64,
+		ch: U8,
+		color: Color,
+		scale: I64,
+		clip: IntClip
+	) {
+		if scale <= 0 || color.a == 0u8 || clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+			return
+		}
 		let g = Font5x7Glyph(ch)
+		let packed = color.ToU32()
+		let opaque = color.a == 255u8
 		var row = 0
 		for row < 7 {
-			let rowBits = g >> ((6 - row) * 8) as U64 & 0x1fu64
+			let rowBits = (g >> (((6 - row) * 8) as U64)) & 0x1fu64
 			if rowBits != 0u64 {
 				var col = 0
 				for col < 5 {
-					if rowBits >> (4 - col) as U64 & 1u64 != 0u64 {
+					if ((rowBits >> ((4 - col) as U64)) & 1u64) != 0u64 {
 						let px0 = x + col * scale
 						let py0 = y + row * scale
-						var sy = 0
-						for sy < scale {
-							let py = py0 + sy
-							if py >= clip.y0 && py < clip.y1 {
-								var sx = 0
-								for sx < scale {
-									let px = px0 + sx
-									if px >= clip.x0 && px < clip.x1 {
-										self.BlendPixelUnchecked(px, py, color)
-									}
-									sx += 1
+						if scale == 1 {
+							if px0 >= clip.x0 && px0 < clip.x1 && py0 >= clip.y0 && py0 < clip.y1 {
+								if opaque {
+									surf.SetPixel(px0, py0, packed)
+								} else {
+									surf.BlendPixel(px0, py0, packed)
 								}
 							}
-							sy += 1
+						} else if opaque {
+							surf.FillRect(px0, py0, scale, scale, packed)
+						} else {
+							surf.BlendRect(px0, py0, scale, scale, packed)
 						}
 					}
 					col += 1
@@ -199,7 +283,39 @@ def SoftwareSurface {
 
 	/// Draws single- or multi-line ASCII text using the built-in 5x7 bitmap font.
 	pub fun DrawText(var self, pos: Vec2, text: String, color: Color, scale: I64) {
-		if scale <= 0 || text.Len() == 0 || color.a == 0u8 { return }
+		if scale <= 0 || text.Len() == 0 || color.a == 0u8 || self.width <= 0 || self.height <= 0 {
+			return
+		}
+		let clip = RectToIntClip(self.ActiveClip(), self.width, self.height)
+		if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+			return
+		}
+		let px = self.pixels
+		let w = self.width
+		let h = self.height
+		if px.Len() < w * h {
+			return
+		}
+		fixed (px) {
+			// SAFETY: `px` is pinned by `fixed` and verified to hold at least `w * h` elements.
+			var surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			surf.SetClip(IntClipToDraw2d(clip))
+			self.DrawTextOn(var surf, pos, text, color, scale, clip)
+		}
+	}
+
+	fun DrawTextOn(
+		self,
+		var surf: draw2d.SurfaceRgba,
+		pos: Vec2,
+		text: String,
+		color: Color,
+		scale: I64,
+		clip: IntClip
+	) {
+		if scale <= 0 || text.Len() == 0 || color.a == 0u8 || clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+			return
+		}
 		let startX = RoundToI64(pos.x)
 		var curX = startX
 		var curY = RoundToI64(pos.y)
@@ -212,7 +328,7 @@ def SoftwareSurface {
 				curX = startX
 				curY += advY
 			} else if b != b'\r' {
-				self.DrawChar(curX, curY, b, color, scale)
+				self.DrawCharOn(var surf, curX, curY, b, color, scale, clip)
 				curX += advX
 			}
 			i += 1

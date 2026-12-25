@@ -1,7 +1,8 @@
-//! Pure-Lin RGBA8888 `SoftwareSurface` rasterizer with `draw2d@0.2.0` SDF anti-aliasing,
-//! HiDPI `dpiScale` support, custom glyph blitter hook, scissor clipping, alpha blending,
-//! and Netpbm PPM (`P3` / `P6`) export.
+//! Pure-Lin RGBA8888 `SoftwareSurface` rasterizer with `draw2d@0.2.2` SIMD fills/blends,
+//! SDF anti-aliasing, dirty-rectangle partial redraw, HiDPI `dpiScale` support, custom
+//! glyph blitter hook, scissor clipping, and Netpbm PPM (`P3` / `P6`) export.
 
+import core.math
 import draw2d
 
 struct IntClip {
@@ -12,10 +13,41 @@ struct IntClip {
 }
 
 fun RectToIntClip(r: Rect, width: I64, height: I64) -> IntClip {
-	let x0 = ClampI64(FloorToI64(r.x), 0, width)
-	let y0 = ClampI64(FloorToI64(r.y), 0, height)
-	let x1 = ClampI64(CeilToI64(r.Right()), 0, width)
-	let y1 = ClampI64(CeilToI64(r.Bottom()), 0, height)
+	if width <= 0 || height <= 0 || !math.IsFinite(r.x) || !math.IsFinite(r.y) ||
+			!math.IsFinite(r.width) || !math.IsFinite(r.height) || r.width <= 0.0 || r.height <= 0.0 {
+		return IntClip{
+			x0: 0
+			y0: 0
+			x1: 0
+			y1: 0
+		}
+	}
+	let bw = width as F64
+	let bh = height as F64
+	let right = r.Right()
+	let bottom = r.Bottom()
+	let rf = if math.IsFinite(right) {
+		MinF64(right, bw)
+	} else {
+		bw
+	}
+	let bf = if math.IsFinite(bottom) {
+		MinF64(bottom, bh)
+	} else {
+		bh
+	}
+	if rf <= 0.0 || bf <= 0.0 || r.x >= bw || r.y >= bh {
+		return IntClip{
+			x0: 0
+			y0: 0
+			x1: 0
+			y1: 0
+		}
+	}
+	let x0 = ClampI64(FloorToI64(MaxF64(r.x, 0.0)), 0, width)
+	let y0 = ClampI64(FloorToI64(MaxF64(r.y, 0.0)), 0, height)
+	let x1 = ClampI64(CeilToI64(rf), 0, width)
+	let y1 = ClampI64(CeilToI64(bf), 0, height)
 	if x1 <= x0 || y1 <= y0 {
 		return IntClip{
 			x0: 0
@@ -32,8 +64,22 @@ fun RectToIntClip(r: Rect, width: I64, height: I64) -> IntClip {
 	}
 }
 
+fun IntClipToRect(c: IntClip) -> Rect {
+	if c.x1 <= c.x0 || c.y1 <= c.y0 {
+		return Rect.Zero()
+	}
+	Rect.New(c.x0 as F64, c.y0 as F64, (c.x1 - c.x0) as F64, (c.y1 - c.y0) as F64)
+}
+
+fun IntClipToDraw2d(c: IntClip) -> draw2d.ClipRect {
+	if c.x1 <= c.x0 || c.y1 <= c.y0 {
+		return draw2d.ClipRect.New(0, 0, 0, 0)
+	}
+	draw2d.ClipRect.New(c.x0, c.y0, c.x1 - c.x0, c.y1 - c.y0)
+}
+
 fun NormalizeDpiScale(scale: F64) -> F64 {
-	if !(scale > 0.0) {
+	if !math.IsFinite(scale) || !(scale > 0.0) {
 		1.0
 	} else {
 		scale
@@ -42,6 +88,27 @@ fun NormalizeDpiScale(scale: F64) -> F64 {
 
 fun ScaleRect(r: Rect, scale: F64) -> Rect {
 	Rect.New(r.x * scale, r.y * scale, r.width * scale, r.height * scale)
+}
+
+fun AllocFilledPixels(dims: SurfaceDims, packed: U32) -> List[U32] {
+	if dims.count <= 0 {
+		return []
+	}
+	var pixels = List[U32].WithCapacity(dims.count)
+	// SAFETY: `dims.count` is validated within `MAX_SURFACE_PIXELS` and `pixels` was
+	// allocated with capacity `dims.count`; every element `[0, dims.count)` is immediately
+	// initialized by `draw2d.SurfaceRgba.ClearAll` below.
+	unsafe {
+		pixels.SetLen(dims.count)
+	}
+	fixed (pixels) {
+		// SAFETY: `pixels` is pinned by `fixed` and holds exactly `dims.w * dims.h == dims.count` elements.
+		var surf = unsafe {
+			draw2d.SurfaceRgba.FromRaw(pixels.AsPtr(), dims.count, dims.w, dims.h)
+		}
+		surf.ClearAll(packed)
+	}
+	pixels
 }
 
 /// Configuration options controlling `SoftwareSurface` rasterization quality and HiDPI scaling.
@@ -79,6 +146,7 @@ pub struct SoftwareSurface {
 	clipStack: List[Rect]
 	useAntiAliasing: Bool
 	dpiScale: F64
+	dirtyRect: Rect = Rect.Zero()
 }
 
 def SoftwareSurface {
@@ -93,59 +161,43 @@ def SoftwareSurface {
 	}
 
 	/// Creates a `width x height` RGBA surface initialized to `color` with explicit `RenderOptions`.
+	/// Oversized (`> 16384` per side or `> 67_108_864` total pixels) or non-positive sizes yield an empty `0x0` surface.
 	pub fun NewWithOptions(width: I64, height: I64, color: Color, options: RenderOptions) -> SoftwareSurface {
-		let w = MaxI64(0, width)
-		let h = MaxI64(0, height)
-		let count = w * h
-		let packed = color.ToU32()
-		var pixels: List[U32] = []
-		var i = 0
-		for i < count {
-			pixels.Push(packed)
-			i += 1
-		}
+		let dims = ClampSurfaceDims(width, height)
+		let pixels = AllocFilledPixels(dims, color.ToU32())
 		SoftwareSurface{
-			width: w
-			height: h
+			width: dims.w
+			height: dims.h
 			pixels: pixels
 			clipStack: []
 			useAntiAliasing: options.useAntiAliasing
 			dpiScale: NormalizeDpiScale(options.dpiScale)
+			dirtyRect: Rect.Zero()
 		}
 	}
 
 	/// Resizes the surface to `width x height`, assigning fresh pixel storage so
 	/// previously retained surface values sharing the old buffer stay intact.
 	pub fun Resize(var self, width: I64, height: I64, color: Color) {
-		let w = MaxI64(0, width)
-		let h = MaxI64(0, height)
-		self.width = w
-		self.height = h
-		let count = w * h
-		let packed = color.ToU32()
-		let pixels: List[U32] = []
-		var i = 0
-		for i < count {
-			pixels.Push(packed)
-			i += 1
-		}
-		self.pixels = pixels
+		let dims = ClampSurfaceDims(width, height)
+		self.width = dims.w
+		self.height = dims.h
+		self.pixels = AllocFilledPixels(dims, color.ToU32())
 		self.clipStack = []
+		self.dirtyRect = Rect.Zero()
 	}
 
-	/// Returns an independent copy of this surface (pixels, clip stack, and render options).
+	/// Returns an independent deep copy of this surface (pixels, clip stack, render options, and dirty rect).
 	pub fun Clone(self) -> SoftwareSurface {
-		let pixels: List[U32] = []
-		var i = 0
-		for i < self.pixels.Len() {
-			pixels.Push(self.pixels[i])
-			i += 1
+		let n = self.pixels.Len()
+		var pixels = List[U32].WithCapacity(n)
+		if n > 0 {
+			pixels.AppendSlice(self.pixels.AsSlice())
 		}
-		let clips: List[Rect] = []
-		var j = 0
-		for j < self.clipStack.Len() {
-			clips.Push(self.clipStack[j])
-			j += 1
+		let cn = self.clipStack.Len()
+		var clips = List[Rect].WithCapacity(cn)
+		if cn > 0 {
+			clips.AppendSlice(self.clipStack.AsSlice())
 		}
 		SoftwareSurface{
 			width: self.width
@@ -154,6 +206,7 @@ def SoftwareSurface {
 			clipStack: clips
 			useAntiAliasing: self.useAntiAliasing
 			dpiScale: self.dpiScale
+			dirtyRect: self.dirtyRect
 		}
 	}
 
@@ -190,20 +243,47 @@ def SoftwareSurface {
 		self.dpiScale = NormalizeDpiScale(options.dpiScale)
 	}
 
-	/// Clears the entire framebuffer (ignoring active clip stack) to `color`.
+	/// Marks `rect` (in logical coordinates, scaled by `dpiScale` internally) as dirty for
+	/// incremental redraw. Merging collapses overlapping/adjacent regions safely.
+	pub fun MarkDirty(var self, rect: Rect) {
+		self.dirtyRect = MergeDirtyRect(self.dirtyRect, rect, self.width, self.height, self.dpiScale)
+	}
+
+	/// Returns the currently accumulated dirty rectangle (empty `Rect` if clean).
+	pub fun DirtyRect(self) -> Rect {
+		self.dirtyRect
+	}
+
+	/// Clears the accumulated dirty rectangle after presenting a frame.
+	pub fun ClearDirty(var self) {
+		self.dirtyRect = Rect.Zero()
+	}
+
+	/// Clears the entire framebuffer (ignoring active clip stack) to `color` via `draw2d` SIMD.
 	pub fun Clear(var self, color: Color) {
+		if self.width <= 0 || self.height <= 0 {
+			return
+		}
+		let px = self.pixels
+		let w = self.width
+		let h = self.height
+		if px.Len() < w * h {
+			return
+		}
 		let packed = color.ToU32()
-		var i = 0
-		for i < self.pixels.Len() {
-			self.pixels[i] = packed
-			i += 1
+		fixed (px) {
+			// SAFETY: `px` is pinned by `fixed` and verified to hold at least `w * h` elements.
+			var surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			surf.ClearAll(packed)
 		}
 	}
 
 	/// Returns the currently active scissor clip rectangle (or full surface bounds if empty).
 	pub fun ActiveClip(self) -> Rect {
 		let n = self.clipStack.Len()
-		if n == 0 { return Rect.New(0.0, 0.0, self.width as F64, self.height as F64) }
+		if n == 0 {
+			return Rect.New(0.0, 0.0, self.width as F64, self.height as F64)
+		}
 		self.clipStack[n - 1]
 	}
 
@@ -219,7 +299,9 @@ def SoftwareSurface {
 	}
 
 	pub fun GetPixelU32(self, x: I64, y: I64) -> U32 {
-		if x < 0 || x >= self.width || y < 0 || y >= self.height { return 0u32 }
+		if x < 0 || x >= self.width || y < 0 || y >= self.height {
+			return 0u32
+		}
 		self.pixels[y * self.width + x]
 	}
 
@@ -229,9 +311,13 @@ def SoftwareSurface {
 
 	/// Alpha-blends a single pixel at `(x, y)` respecting the active scissor clip.
 	pub fun SetPixel(var self, x: I64, y: I64, color: Color) {
-		if color.a == 0u8 { return }
+		if color.a == 0u8 {
+			return
+		}
 		let clip = RectToIntClip(self.ActiveClip(), self.width, self.height)
-		if x < clip.x0 || x >= clip.x1 || y < clip.y0 || y >= clip.y1 { return }
+		if x < clip.x0 || x >= clip.x1 || y < clip.y0 || y >= clip.y1 {
+			return
+		}
 		self.BlendPixelUnchecked(x, y, color)
 	}
 
@@ -240,209 +326,91 @@ def SoftwareSurface {
 		if color.a == 255u8 {
 			self.pixels[idx] = color.ToU32()
 		} else {
-			let dst = Color.FromU32(self.pixels[idx])
-			let out = Color.AlphaBlend(dst, color)
-			self.pixels[idx] = out.ToU32()
+			let dst = self.pixels[idx]
+			self.pixels[idx] = draw2d.AlphaBlendRgba(dst, color.ToU32())
 		}
 	}
 
-	/// Fills an axis-aligned rectangle with Porter-Duff alpha blending and scissor clipping.
-	pub fun FillRect(var self, rect: Rect, color: Color) {
-		if rect.IsEmpty() || color.a == 0u8 { return }
-		let clipped = self.ActiveClip().Intersect(rect)
-		let c = RectToIntClip(clipped, self.width, self.height)
-		if c.x1 <= c.x0 || c.y1 <= c.y0 { return }
-		let opaque = color.a == 255u8
+	fun FillRectOn(self, var surf: draw2d.SurfaceRgba, rect: Rect, color: Color, clip: IntClip) {
+		if rect.IsEmpty() || color.a == 0u8 || clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+			return
+		}
+		let c = RectToIntClip(rect, self.width, self.height)
+		let x0 = MaxI64(c.x0, clip.x0)
+		let y0 = MaxI64(c.y0, clip.y0)
+		let x1 = MinI64(c.x1, clip.x1)
+		let y1 = MinI64(c.y1, clip.y1)
+		if x1 <= x0 || y1 <= y0 {
+			return
+		}
 		let packed = color.ToU32()
-		var y = c.y0
-		for y < c.y1 {
-			let rowBase = y * self.width
-			var x = c.x0
-			for x < c.x1 {
-				if opaque {
-					self.pixels[rowBase + x] = packed
-				} else {
-					let dst = Color.FromU32(self.pixels[rowBase + x])
-					self.pixels[rowBase + x] = Color.AlphaBlend(dst, color).ToU32()
-				}
-				x += 1
-			}
-			y += 1
+		if color.a == 255u8 {
+			surf.FillRect(x0, y0, x1 - x0, y1 - y0, packed)
+		} else {
+			surf.BlendRect(x0, y0, x1 - x0, y1 - y0, packed)
+		}
+	}
+
+	fun StrokeRectOn(self, var surf: draw2d.SurfaceRgba, rect: Rect, color: Color, thickness: F64, clip: IntClip) {
+		if rect.IsEmpty() || color.a == 0u8 || !(thickness > 0.0) || clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+			return
+		}
+		let t = MinF64(thickness, MinF64(rect.width * 0.5, rect.height * 0.5))
+		if t <= 0.0 {
+			return
+		}
+		self.FillRectOn(var surf, Rect.New(rect.x, rect.y, rect.width, t), color, clip)
+		self.FillRectOn(var surf, Rect.New(rect.x, rect.Bottom() - t, rect.width, t), color, clip)
+		let innerH = MaxF64(0.0, rect.height - t * 2.0)
+		if innerH > 0.0 {
+			self.FillRectOn(var surf, Rect.New(rect.x, rect.y + t, t, innerH), color, clip)
+			self.FillRectOn(var surf, Rect.New(rect.Right() - t, rect.y + t, t, innerH), color, clip)
+		}
+	}
+
+	/// Fills an axis-aligned rectangle with Porter-Duff alpha blending and scissor clipping via `draw2d` SIMD.
+	pub fun FillRect(var self, rect: Rect, color: Color) {
+		if rect.IsEmpty() || color.a == 0u8 || self.width <= 0 || self.height <= 0 {
+			return
+		}
+		let clip = RectToIntClip(self.ActiveClip(), self.width, self.height)
+		if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+			return
+		}
+		let px = self.pixels
+		let w = self.width
+		let h = self.height
+		if px.Len() < w * h {
+			return
+		}
+		fixed (px) {
+			// SAFETY: `px` is pinned by `fixed` and verified to hold at least `w * h` elements.
+			var surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			surf.SetClip(IntClipToDraw2d(clip))
+			self.FillRectOn(var surf, rect, color, clip)
 		}
 	}
 
 	/// Strokes the inner perimeter of `rect` with `thickness` pixels without corner double-blending.
 	pub fun StrokeRect(var self, rect: Rect, color: Color, thickness: F64) {
-		if rect.IsEmpty() || color.a == 0u8 || thickness <= 0.0 { return }
-		let t = MinF64(thickness, MinF64(rect.width * 0.5, rect.height * 0.5))
-		if t <= 0.0 { return }
-		self.FillRect(Rect.New(rect.x, rect.y, rect.width, t), color)
-		self.FillRect(Rect.New(rect.x, rect.Bottom() - t, rect.width, t), color)
-		let innerH = MaxF64(0.0, rect.height - t * 2.0)
-		if innerH > 0.0 {
-			self.FillRect(Rect.New(rect.x, rect.y + t, t, innerH), color)
-			self.FillRect(Rect.New(rect.Right() - t, rect.y + t, t, innerH), color)
+		if rect.IsEmpty() || color.a == 0u8 || !(thickness > 0.0) || self.width <= 0 || self.height <= 0 {
+			return
 		}
-	}
-
-	/// Executes all commands from `drawList` using this surface's current `RenderOptions`.
-	pub fun Render(var self, drawList: DrawList) {
-		self.RenderWithOptions(drawList, self.Options())
-	}
-
-	/// Executes all commands from `drawList` with explicit `RenderOptions`.
-	pub fun RenderWithOptions(var self, drawList: DrawList, options: RenderOptions) {
-		let prevAA = self.useAntiAliasing
-		let prevDpi = self.dpiScale
-		self.useAntiAliasing = options.useAntiAliasing
-		self.dpiScale = NormalizeDpiScale(options.dpiScale)
-		let s = self.dpiScale
-		let cmds = drawList.CommandsView()
-		var i = 0
-		for i < cmds.Len() {
-			match cmds[i] {
-				.FillRect{ rect; color } => {
-					self.FillRect(ScaleRect(rect, s), color)
-				}
-				.StrokeRect{ rect; color; thickness } => {
-					self.StrokeRect(ScaleRect(rect, s), color, thickness * s)
-				}
-				.FillRoundedRect{ rect; radius; color } => {
-					self.FillRoundedRect(ScaleRect(rect, s), radius * s, color)
-				}
-				.Line{ start; end; color; thickness } => {
-					self.DrawLine(start.Scale(s), end.Scale(s), color, thickness * s)
-				}
-				.Text{ pos; text; color; scale } => {
-					let effScale = MaxI64(1, RoundToI64(scale as F64 * s))
-					self.DrawText(pos.Scale(s), text, color, effScale)
-				}
-				.PushClip{ rect } => {
-					self.PushClip(ScaleRect(rect, s))
-				}
-				.PopClip => {
-					self.PopClip()
-				}
-			}
-			i += 1
+		let clip = RectToIntClip(self.ActiveClip(), self.width, self.height)
+		if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+			return
 		}
-		self.useAntiAliasing = prevAA
-		self.dpiScale = prevDpi
-	}
-
-	/// Executes all commands from `list`, invoking `blitter(var surf, x, y, text, color, scale)`
-	/// for each `DrawCmd.Text` command and falling back to the built-in 5x7 font when it returns `false`.
-	pub fun RenderWithGlyphBlitter(var self, list: DrawList, blitter: (var draw2d.SurfaceRgba, I64, I64, String, U32, I64) -> Bool) {
-		let s = NormalizeDpiScale(self.dpiScale)
-		let cmds = list.CommandsView()
-		var i = 0
-		for i < cmds.Len() {
-			match cmds[i] {
-				.FillRect{ rect; color } => {
-					self.FillRect(ScaleRect(rect, s), color)
-				}
-				.StrokeRect{ rect; color; thickness } => {
-					self.StrokeRect(ScaleRect(rect, s), color, thickness * s)
-				}
-				.FillRoundedRect{ rect; radius; color } => {
-					self.FillRoundedRect(ScaleRect(rect, s), radius * s, color)
-				}
-				.Line{ start; end; color; thickness } => {
-					self.DrawLine(start.Scale(s), end.Scale(s), color, thickness * s)
-				}
-				.Text{ pos; text; color; scale } => {
-					let scaledPos = pos.Scale(s)
-					let effScale = MaxI64(1, RoundToI64(scale as F64 * s))
-					var handled = false
-					let c = RectToIntClip(self.ActiveClip(), self.width, self.height)
-					if c.x1 > c.x0 && c.y1 > c.y0 && self.width > 0 && self.height > 0 && self.pixels.Len() >= self.width * self.height {
-						let px = self.pixels
-						let w = self.width
-						let h = self.height
-						let gx = RoundToI64(scaledPos.x)
-						let gy = RoundToI64(scaledPos.y)
-						let packed = color.ToU32()
-						fixed (px) {
-							// SAFETY: `px` is pinned by `fixed` and verified to hold at least `w * h` elements.
-							var surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
-							surf.SetClip(draw2d.ClipRect.New(c.x0, c.y0, c.x1 - c.x0, c.y1 - c.y0))
-							handled = blitter(var surf, gx, gy, text, packed, effScale)
-						}
-					}
-					if !handled {
-						self.DrawText(scaledPos, text, color, effScale)
-					}
-				}
-				.PushClip{ rect } => {
-					self.PushClip(ScaleRect(rect, s))
-				}
-				.PopClip => {
-					self.PopClip()
-				}
-			}
-			i += 1
-		}
-	}
-
-	/// Counts pixels in the entire surface that do not equal `bg`.
-	pub fun CountNonBackgroundPixels(self, bg: Color) -> I64 {
-		let bgPacked = bg.ToU32()
-		var count = 0
-		var i = 0
-		for i < self.pixels.Len() {
-			if self.pixels[i] != bgPacked {
-				count += 1
-			}
-			i += 1
-		}
-		count
-	}
-
-	/// Counts pixels inside `rect` that do not equal `bg`.
-	pub fun CountNonBackgroundInRect(self, rect: Rect, bg: Color) -> I64 {
-		let c = RectToIntClip(rect, self.width, self.height)
-		let bgPacked = bg.ToU32()
-		var count = 0
-		var y = c.y0
-		for y < c.y1 {
-			let rowBase = y * self.width
-			var x = c.x0
-			for x < c.x1 {
-				if self.pixels[rowBase + x] != bgPacked {
-					count += 1
-				}
-				x += 1
-			}
-			y += 1
-		}
-		count
-	}
-
-	/// Exports the RGB channels to Netpbm ASCII PPM (`P3`) format via shared `draw2d` exporter.
-	pub fun ToPpmP3(self) -> String {
 		let px = self.pixels
 		let w = self.width
 		let h = self.height
-		if px.Len() < w * h { return "P3\n0 0\n255\n" }
-		fixed (px) {
-			// SAFETY: `px` is pinned by `fixed` and verified to hold at least `w * h` elements for read-only export.
-			let surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
-			draw2d.SurfaceRgbaToPpmP3(surf)
+		if px.Len() < w * h {
+			return
 		}
-	}
-
-	/// Exports the RGB channels to Netpbm binary PPM (`P6`) raw bytes via shared `draw2d` exporter.
-	pub fun ToPpmP6(self) -> List[U8] {
-		let px = self.pixels
-		let w = self.width
-		let h = self.height
-		var out: List[U8] = []
-		if px.Len() < w * h { return out }
 		fixed (px) {
-			// SAFETY: `px` is pinned by `fixed` and verified to hold at least `w * h` elements for read-only export.
-			let surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
-			draw2d.AppendSurfaceRgbaPpmP6(var out, surf)
+			// SAFETY: `px` is pinned by `fixed` and verified to hold at least `w * h` elements.
+			var surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			surf.SetClip(IntClipToDraw2d(clip))
+			self.StrokeRectOn(var surf, rect, color, thickness, clip)
 		}
-		out
 	}
 }

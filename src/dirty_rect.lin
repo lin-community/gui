@@ -1,0 +1,198 @@
+//! Dirty rectangle tracking, sanitization, union/full-screen promotion, and conservative
+//! command bounding-box helpers for incremental `SoftwareSurface.RenderDirty`.
+
+import core.math
+
+const MAX_SURFACE_DIM: I64 = 16384
+const MAX_SURFACE_PIXELS: I64 = 67_108_864
+const DIRTY_FULLSCREEN_RATIO: F64 = 0.70
+
+struct SurfaceDims {
+	w: I64
+	h: I64
+	count: I64
+}
+
+fun ClampSurfaceDims(width: I64, height: I64) -> SurfaceDims {
+	if width <= 0 || height <= 0 {
+		return SurfaceDims{ w: 0; h: 0; count: 0 }
+	}
+	if width > MAX_SURFACE_DIM || height > MAX_SURFACE_DIM {
+		return SurfaceDims{ w: 0; h: 0; count: 0 }
+	}
+	if width > MAX_SURFACE_PIXELS / height {
+		return SurfaceDims{ w: 0; h: 0; count: 0 }
+	}
+	SurfaceDims{ w: width; h: height; count: width * height }
+}
+
+fun IsValidFiniteRect(r: Rect) -> Bool {
+	math.IsFinite(r.x) && math.IsFinite(r.y) && math.IsFinite(r.width) &&
+		math.IsFinite(r.height) && r.width > 0.0 && r.height > 0.0
+}
+
+fun RectRightClamped(r: Rect, maxVal: F64) -> F64 {
+	let right = r.Right()
+	if !math.IsFinite(right) {
+		return maxVal
+	}
+	MinF64(right, maxVal)
+}
+
+fun RectBottomClamped(r: Rect, maxVal: F64) -> F64 {
+	let bottom = r.Bottom()
+	if !math.IsFinite(bottom) {
+		return maxVal
+	}
+	MinF64(bottom, maxVal)
+}
+
+/// Filters `NaN`/`Inf` inputs and clamps `rect` strictly to `[0, width) x [0, height)`.
+fun SanitizeDirtyRect(rect: Rect, width: I64, height: I64) -> Rect {
+	if width <= 0 || height <= 0 || !IsValidFiniteRect(rect) {
+		return Rect.Zero()
+	}
+	let bw = width as F64
+	let bh = height as F64
+	let x0 = MaxF64(rect.x, 0.0)
+	let y0 = MaxF64(rect.y, 0.0)
+	let x1 = RectRightClamped(rect, bw)
+	let y1 = RectBottomClamped(rect, bh)
+	if !(x1 > x0) || !(y1 > y0) {
+		return Rect.Zero()
+	}
+	Rect.New(x0, y0, x1 - x0, y1 - y0)
+}
+
+/// Returns the bounding box covering both rectangles (ignoring empty or non-finite inputs).
+fun UnionRect(a: Rect, b: Rect) -> Rect {
+	let aOk = IsValidFiniteRect(a)
+	let bOk = IsValidFiniteRect(b)
+	if !aOk && !bOk {
+		return Rect.Zero()
+	}
+	if !aOk {
+		return b
+	}
+	if !bOk {
+		return a
+	}
+	let x0 = MinF64(a.x, b.x)
+	let y0 = MinF64(a.y, b.y)
+	let x1 = MaxF64(a.Right(), b.Right())
+	let y1 = MaxF64(a.Bottom(), b.Bottom())
+	if !math.IsFinite(x1) || !math.IsFinite(y1) || x1 <= x0 || y1 <= y0 {
+		return Rect.Zero()
+	}
+	Rect.New(x0, y0, x1 - x0, y1 - y0)
+}
+
+/// Scales logical `incoming` by `dpiScale`, clamps to surface bounds, merges into `current`,
+/// and promotes to full surface bounds when the merged area exceeds 70% of the surface.
+fun MergeDirtyRect(current: Rect, incoming: Rect, width: I64, height: I64, dpiScale: F64) -> Rect {
+	if width <= 0 || height <= 0 {
+		return Rect.Zero()
+	}
+	if !IsValidFiniteRect(incoming) {
+		return current
+	}
+	let s = NormalizeDpiScale(dpiScale)
+	let scaled = SanitizeDirtyRect(ScaleRect(incoming, s), width, height)
+	if scaled.IsEmpty() {
+		return current
+	}
+	let cur = SanitizeDirtyRect(current, width, height)
+	let merged = if cur.IsEmpty() {
+		scaled
+	} else {
+		UnionRect(cur, scaled)
+	}
+	if merged.IsEmpty() {
+		return Rect.Zero()
+	}
+	let fullW = width as F64
+	let fullH = height as F64
+	let fullArea = fullW * fullH
+	if merged.width * merged.height > fullArea * DIRTY_FULLSCREEN_RATIO {
+		return Rect.New(0.0, 0.0, fullW, fullH)
+	}
+	merged
+}
+
+/// Computes the exact pixel area of an `IntClip` (0 when empty).
+fun IntClipArea(c: IntClip) -> I64 {
+	if c.x1 <= c.x0 || c.y1 <= c.y0 {
+		return 0
+	}
+	(c.x1 - c.x0) * (c.y1 - c.y0)
+}
+
+/// Returns `true` if `a` and `b` have overlapping non-empty area.
+fun RectsOverlap(a: Rect, b: Rect) -> Bool {
+	!a.Intersect(b).IsEmpty()
+}
+
+/// Returns a conservative physical-pixel bounding box for `cmd` scaled by `dpiScale`.
+/// Returns an empty `Rect` for non-drawing commands (`PushClip`/`PopClip`) or zero-area inputs.
+fun CommandBounds(cmd: DrawCmd, dpiScale: F64) -> Rect {
+	let s = NormalizeDpiScale(dpiScale)
+	match cmd {
+		.FillRect{ rect; color } => {
+			if color.a == 0u8 || !IsValidFiniteRect(rect) {
+				return Rect.Zero()
+			}
+			ScaleRect(rect, s)
+		}
+		.StrokeRect{ rect; color; thickness } => {
+			if color.a == 0u8 || !(thickness > 0.0) || !IsValidFiniteRect(rect) {
+				return Rect.Zero()
+			}
+			ScaleRect(rect, s)
+		}
+		.FillRoundedRect{ rect; radius: _; color } => {
+			if color.a == 0u8 || !IsValidFiniteRect(rect) {
+				return Rect.Zero()
+			}
+			// Pad by 1px to conservatively cover SDF AA coverage fringes.
+			ScaleRect(rect, s).Expand(1.0)
+		}
+		.Line{ start; end; color; thickness } => {
+			if color.a == 0u8 || !math.IsFinite(thickness) || !(thickness > 0.0) {
+				return Rect.Zero()
+			}
+			if !math.IsFinite(start.x) || !math.IsFinite(start.y) || !math.IsFinite(end.x) || !math.IsFinite(end.y) {
+				return Rect.Zero()
+			}
+			let p0 = start.Scale(s)
+			let p1 = end.Scale(s)
+			let pad = thickness * s * 0.5 + 1.5
+			let x0 = MinF64(p0.x, p1.x) - pad
+			let y0 = MinF64(p0.y, p1.y) - pad
+			let x1 = MaxF64(p0.x, p1.x) + pad
+			let y1 = MaxF64(p0.y, p1.y) + pad
+			if !math.IsFinite(x0) || !math.IsFinite(y0) || !math.IsFinite(x1) ||
+					!math.IsFinite(y1) || x1 <= x0 || y1 <= y0 {
+				return Rect.Zero()
+			}
+			Rect.New(x0, y0, x1 - x0, y1 - y0)
+		}
+		.Text{ pos; text; color; scale } => {
+			if color.a == 0u8 || scale <= 0 || text.Len() == 0 {
+				return Rect.Zero()
+			}
+			if !math.IsFinite(pos.x) || !math.IsFinite(pos.y) {
+				return Rect.Zero()
+			}
+			let p = pos.Scale(s)
+			let effScale = MaxI64(1, RoundToI64(scale as F64 * s))
+			let ext = MeasureText(text, effScale)
+			if ext.x <= 0.0 || ext.y <= 0.0 {
+				return Rect.Zero()
+			}
+			// Pad by 1px to account for `RoundToI64` placement.
+			Rect.New(p.x - 1.0, p.y - 1.0, ext.x + 2.0, ext.y + 2.0)
+		}
+		.PushClip{ rect: _ } => Rect.Zero()
+		.PopClip => Rect.Zero()
+	}
+}

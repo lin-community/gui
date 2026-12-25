@@ -33,19 +33,27 @@ pub fun Main() -> I64 {
 
 	let physW = (logicalW * dpiScale) as I64
 	let physH = (logicalH * dpiScale) as I64
-	var surface = gui.SoftwareSurface.NewWithOptions(physW, physH, theme.background, gui.RenderOptions.WithDpiScale(dpiScale))
+	var surface = gui.SoftwareSurface.NewWithOptions(
+		physW,
+		physH,
+		theme.background,
+		gui.RenderOptions.WithDpiScale(dpiScale)
+	)
 
 	// Hook for external vector font rasterizers (e.g. `lin-community/font`); return `false`
 	// to fall back cleanly to the built-in 5x7 ASCII bitmap font.
-	surface.RenderWithGlyphBlitter(drawList, (var dst: draw2d.SurfaceRgba, x: I64, y: I64, text: String, color: U32, scale: I64) => {
-		_ = dst
-		_ = x
-		_ = y
-		_ = text
-		_ = color
-		_ = scale
-		false
-	})
+	surface.RenderWithGlyphBlitter(
+		drawList,
+		(var dst: draw2d.SurfaceRgba, x: I64, y: I64, text: String, color: U32, scale: I64) => {
+			_ = dst
+			_ = x
+			_ = y
+			_ = text
+			_ = color
+			_ = scale
+			false
+		}
+	)
 
 	let ppm = surface.ToPpmP6()
 	Println("Rendered Pocket HUD: ${physW}x${physH}, cmds=${drawList.Len()}, tab=${activeTab}, boost=${boost}, shield=${shield}, ppm=${ppm.Len()} bytes")

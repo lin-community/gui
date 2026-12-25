@@ -128,7 +128,10 @@ fun TestSoftwareSurfaceDpiScaling(t: ^testing.Test) {
 		let rectArea = surf.CountNonBackgroundInRect(Rect.New(10.0 * s, 8.0 * s, 20.0 * s, 10.0 * s), bg)
 		let expected = RoundToI64(20.0 * s) * RoundToI64(10.0 * s)
 		t.Assert(rectArea >= expected - RoundToI64(2.0 * s), "scaled rect fills expected physical region")
-		t.Assert(surf.GetPixel(FloorToI64(10.0 * s) - 1, FloorToI64(8.0 * s) + 2) == bg, "pixel outside scaled rect stays bg")
+		t.Assert(
+			surf.GetPixel(FloorToI64(10.0 * s) - 1, FloorToI64(8.0 * s) + 2) == bg,
+			"pixel outside scaled rect stays bg"
+		)
 
 		let textPixels = surf.CountNonBackgroundInRect(Rect.New(0.0, 20.0 * s, w as F64, h as F64 - 20.0 * s), bg)
 		t.Assert(textPixels > 10, "scaled text renders non-zero pixels")
@@ -174,21 +177,24 @@ fun TestRenderWithGlyphBlitterAndFallback(t: ^testing.Test) {
 
 	// 2x DPI surface verifying scaled coordinates, scale factor, active clip, and fallback path.
 	var surf = SoftwareSurface.NewWithOptions(240, 120, bg, RenderOptions.WithDpiScale(2.0))
-	surf.RenderWithGlyphBlitter(dl, (var dst: draw2d.SurfaceRgba, x: I64, y: I64, text: String, color: U32, scale: I64) => {
-		stats.calls += 1
-		stats.lastX = x
-		stats.lastY = y
-		stats.lastScale = scale
-		stats.lastText = text
-		stats.lastColor = color
-		stats.clipW = dst.Clip().w
-		stats.clipH = dst.Clip().h
-		if text == "CUSTOM" {
-			dst.FillRect(x, y, 10, 6, color)
-			return true
+	surf.RenderWithGlyphBlitter(
+		dl,
+		(var dst: draw2d.SurfaceRgba, x: I64, y: I64, text: String, color: U32, scale: I64) => {
+			stats.calls += 1
+			stats.lastX = x
+			stats.lastY = y
+			stats.lastScale = scale
+			stats.lastText = text
+			stats.lastColor = color
+			stats.clipW = dst.Clip().w
+			stats.clipH = dst.Clip().h
+			if text == "CUSTOM" {
+				dst.FillRect(x, y, 10, 6, color)
+				return true
+			}
+			false
 		}
-		false
-	})
+	)
 
 	t.Equal(stats.calls, 2)
 	t.Equal(stats.lastX, 24)

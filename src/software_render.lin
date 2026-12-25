@@ -1,0 +1,302 @@
+//! `SoftwareSurface` command-stream renderers (`Render`, `RenderWithOptions`, `RenderDirty`,
+//! `RenderWithGlyphBlitter`), pixel-counting helpers, and Netpbm PPM (`P3` / `P6`) exporters.
+//! Each renderer establishes a single outer `fixed` `draw2d.SurfaceRgba` view across the pass.
+
+import draw2d
+
+def SoftwareSurface {
+	/// Executes all commands from `drawList` using this surface's current `RenderOptions`.
+	pub fun Render(var self, drawList: DrawList) {
+		self.RenderWithOptions(drawList, self.Options())
+	}
+
+	/// Executes all commands from `drawList` with explicit `RenderOptions`.
+	pub fun RenderWithOptions(var self, drawList: DrawList, options: RenderOptions) {
+		if self.width <= 0 || self.height <= 0 {
+			return
+		}
+		let px = self.pixels
+		let w = self.width
+		let h = self.height
+		if px.Len() < w * h {
+			return
+		}
+		let prevAA = self.useAntiAliasing
+		let prevDpi = self.dpiScale
+		self.useAntiAliasing = options.useAntiAliasing
+		self.dpiScale = NormalizeDpiScale(options.dpiScale)
+		let s = self.dpiScale
+		let cmds = drawList.CommandsView()
+		var curClip = RectToIntClip(self.ActiveClip(), w, h)
+		fixed (px) {
+			// SAFETY: `px` is pinned by `fixed` for the entire render pass and holds at least `w * h` elements.
+			var surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			surf.SetClip(IntClipToDraw2d(curClip))
+			var i = 0
+			for i < cmds.Len() {
+				match cmds[i] {
+					.FillRect{ rect; color } => {
+						self.FillRectOn(var surf, ScaleRect(rect, s), color, curClip)
+					}
+					.StrokeRect{ rect; color; thickness } => {
+						self.StrokeRectOn(var surf, ScaleRect(rect, s), color, thickness * s, curClip)
+					}
+					.FillRoundedRect{ rect; radius; color } => {
+						self.FillRoundedRectOn(var surf, ScaleRect(rect, s), radius * s, color, curClip)
+					}
+					.Line{ start; end; color; thickness } => {
+						self.DrawLineOn(var surf, start.Scale(s), end.Scale(s), color, thickness * s, curClip)
+					}
+					.Text{ pos; text; color; scale } => {
+						let effScale = MaxI64(1, RoundToI64(scale as F64 * s))
+						self.DrawTextOn(var surf, pos.Scale(s), text, color, effScale, curClip)
+					}
+					.PushClip{ rect } => {
+						self.PushClip(ScaleRect(rect, s))
+						curClip = RectToIntClip(self.ActiveClip(), w, h)
+						surf.SetClip(IntClipToDraw2d(curClip))
+					}
+					.PopClip => {
+						self.PopClip()
+						curClip = RectToIntClip(self.ActiveClip(), w, h)
+						surf.SetClip(IntClipToDraw2d(curClip))
+					}
+				}
+				i += 1
+			}
+		}
+		self.useAntiAliasing = prevAA
+		self.dpiScale = prevDpi
+	}
+
+	/// Clears only `dirtyRect` (intersected with surface bounds) to `bg`, clips rendering
+	/// to `dirtyRect`, and executes `drawList` using `draw2d` SIMD fills/blends.
+	/// Returns the integer pixel area actually redrawn (`0` when `dirtyRect` is empty).
+	pub fun RenderDirty(var self, drawList: DrawList, bg: Color, dirtyRect: Rect) -> I64 {
+		let w = self.width
+		let h = self.height
+		if w <= 0 || h <= 0 {
+			return 0
+		}
+		let px = self.pixels
+		if px.Len() < w * h {
+			return 0
+		}
+		let sanitized = SanitizeDirtyRect(dirtyRect, w, h)
+		let dirtyClip = RectToIntClip(sanitized, w, h)
+		let area = IntClipArea(dirtyClip)
+		if area <= 0 {
+			return 0
+		}
+
+		let dirtyClipRect = IntClipToRect(dirtyClip)
+		let savedClipDepth = self.clipStack.Len()
+		let dirtyBaseDepth = savedClipDepth + 1
+		self.PushClip(dirtyClipRect)
+		var curClip = RectToIntClip(self.ActiveClip(), w, h)
+		var curClipRect = IntClipToRect(curClip)
+		let s = NormalizeDpiScale(self.dpiScale)
+		let cmds = drawList.CommandsView()
+
+		fixed (px) {
+			// SAFETY: `px` is pinned by `fixed` for the entire dirty render pass and holds at least `w * h` elements.
+			var surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			surf.SetClip(IntClipToDraw2d(dirtyClip))
+			surf.FillRect(
+				dirtyClip.x0,
+				dirtyClip.y0,
+				dirtyClip.x1 - dirtyClip.x0,
+				dirtyClip.y1 - dirtyClip.y0,
+				bg.ToU32()
+			)
+			surf.SetClip(IntClipToDraw2d(curClip))
+			var i = 0
+			for i < cmds.Len() {
+				let cmd = cmds[i]
+				match cmd {
+					.PushClip{ rect } => {
+						self.PushClip(ScaleRect(rect, s))
+						curClip = RectToIntClip(self.ActiveClip(), w, h)
+						curClipRect = IntClipToRect(curClip)
+						surf.SetClip(IntClipToDraw2d(curClip))
+					}
+					.PopClip => {
+						if self.clipStack.Len() > dirtyBaseDepth {
+							_ = self.clipStack.Pop()
+						}
+						curClip = RectToIntClip(self.ActiveClip(), w, h)
+						curClipRect = IntClipToRect(curClip)
+						surf.SetClip(IntClipToDraw2d(curClip))
+					}
+					.FillRect{ rect; color } => {
+						if !curClipRect.IsEmpty() && RectsOverlap(CommandBounds(cmd, s), curClipRect) {
+							self.FillRectOn(var surf, ScaleRect(rect, s), color, curClip)
+						}
+					}
+					.StrokeRect{ rect; color; thickness } => {
+						if !curClipRect.IsEmpty() && RectsOverlap(CommandBounds(cmd, s), curClipRect) {
+							self.StrokeRectOn(var surf, ScaleRect(rect, s), color, thickness * s, curClip)
+						}
+					}
+					.FillRoundedRect{ rect; radius; color } => {
+						if !curClipRect.IsEmpty() && RectsOverlap(CommandBounds(cmd, s), curClipRect) {
+							self.FillRoundedRectOn(var surf, ScaleRect(rect, s), radius * s, color, curClip)
+						}
+					}
+					.Line{ start; end; color; thickness } => {
+						if !curClipRect.IsEmpty() && RectsOverlap(CommandBounds(cmd, s), curClipRect) {
+							self.DrawLineOn(var surf, start.Scale(s), end.Scale(s), color, thickness * s, curClip)
+						}
+					}
+					.Text{ pos; text; color; scale } => {
+						if !curClipRect.IsEmpty() && RectsOverlap(CommandBounds(cmd, s), curClipRect) {
+							let effScale = MaxI64(1, RoundToI64(scale as F64 * s))
+							self.DrawTextOn(var surf, pos.Scale(s), text, color, effScale, curClip)
+						}
+					}
+				}
+				i += 1
+			}
+		}
+
+		for self.clipStack.Len() > savedClipDepth {
+			_ = self.clipStack.Pop()
+		}
+		area
+	}
+
+	/// Executes all commands from `list`, invoking `blitter(var surf, x, y, text, color, scale)`
+	/// for each `DrawCmd.Text` command and falling back to the built-in 5x7 font when it returns `false`.
+	pub fun RenderWithGlyphBlitter(
+		var self,
+		list: DrawList,
+		blitter: (var draw2d.SurfaceRgba, I64, I64, String, U32, I64) -> Bool
+	) {
+		if self.width <= 0 || self.height <= 0 {
+			return
+		}
+		let px = self.pixels
+		let w = self.width
+		let h = self.height
+		if px.Len() < w * h {
+			return
+		}
+		let s = NormalizeDpiScale(self.dpiScale)
+		let cmds = list.CommandsView()
+		var curClip = RectToIntClip(self.ActiveClip(), w, h)
+		fixed (px) {
+			// SAFETY: `px` is pinned by `fixed` for the entire render pass and holds at least `w * h` elements.
+			var surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			surf.SetClip(IntClipToDraw2d(curClip))
+			var i = 0
+			for i < cmds.Len() {
+				match cmds[i] {
+					.FillRect{ rect; color } => {
+						self.FillRectOn(var surf, ScaleRect(rect, s), color, curClip)
+					}
+					.StrokeRect{ rect; color; thickness } => {
+						self.StrokeRectOn(var surf, ScaleRect(rect, s), color, thickness * s, curClip)
+					}
+					.FillRoundedRect{ rect; radius; color } => {
+						self.FillRoundedRectOn(var surf, ScaleRect(rect, s), radius * s, color, curClip)
+					}
+					.Line{ start; end; color; thickness } => {
+						self.DrawLineOn(var surf, start.Scale(s), end.Scale(s), color, thickness * s, curClip)
+					}
+					.Text{ pos; text; color; scale } => {
+						let scaledPos = pos.Scale(s)
+						let effScale = MaxI64(1, RoundToI64(scale as F64 * s))
+						var handled = false
+						if curClip.x1 > curClip.x0 && curClip.y1 > curClip.y0 {
+							let gx = RoundToI64(scaledPos.x)
+							let gy = RoundToI64(scaledPos.y)
+							let packed = color.ToU32()
+							handled = blitter(var surf, gx, gy, text, packed, effScale)
+							surf.SetClip(IntClipToDraw2d(curClip))
+						}
+						if !handled {
+							self.DrawTextOn(var surf, scaledPos, text, color, effScale, curClip)
+						}
+					}
+					.PushClip{ rect } => {
+						self.PushClip(ScaleRect(rect, s))
+						curClip = RectToIntClip(self.ActiveClip(), w, h)
+						surf.SetClip(IntClipToDraw2d(curClip))
+					}
+					.PopClip => {
+						self.PopClip()
+						curClip = RectToIntClip(self.ActiveClip(), w, h)
+						surf.SetClip(IntClipToDraw2d(curClip))
+					}
+				}
+				i += 1
+			}
+		}
+	}
+
+	/// Counts pixels in the entire surface that do not equal `bg`.
+	pub fun CountNonBackgroundPixels(self, bg: Color) -> I64 {
+		let bgPacked = bg.ToU32()
+		var count = 0
+		var i = 0
+		for i < self.pixels.Len() {
+			if self.pixels[i] != bgPacked {
+				count += 1
+			}
+			i += 1
+		}
+		count
+	}
+
+	/// Counts pixels inside `rect` that do not equal `bg`.
+	pub fun CountNonBackgroundInRect(self, rect: Rect, bg: Color) -> I64 {
+		let c = RectToIntClip(rect, self.width, self.height)
+		let bgPacked = bg.ToU32()
+		var count = 0
+		var y = c.y0
+		for y < c.y1 {
+			let rowBase = y * self.width
+			var x = c.x0
+			for x < c.x1 {
+				if self.pixels[rowBase + x] != bgPacked {
+					count += 1
+				}
+				x += 1
+			}
+			y += 1
+		}
+		count
+	}
+
+	/// Exports the RGB channels to Netpbm ASCII PPM (`P3`) format via shared `draw2d` exporter.
+	pub fun ToPpmP3(self) -> String {
+		let px = self.pixels
+		let w = self.width
+		let h = self.height
+		if px.Len() < w * h {
+			return "P3\n0 0\n255\n"
+		}
+		fixed (px) {
+			// SAFETY: `px` is pinned by `fixed` and verified to hold at least `w * h` elements for read-only export.
+			let surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			draw2d.SurfaceRgbaToPpmP3(surf)
+		}
+	}
+
+	/// Exports the RGB channels to Netpbm binary PPM (`P6`) raw bytes via shared `draw2d` exporter.
+	pub fun ToPpmP6(self) -> List[U8] {
+		let px = self.pixels
+		let w = self.width
+		let h = self.height
+		var out: List[U8] = []
+		if px.Len() < w * h {
+			return out
+		}
+		fixed (px) {
+			// SAFETY: `px` is pinned by `fixed` and verified to hold at least `w * h` elements for read-only export.
+			let surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			draw2d.AppendSurfaceRgbaPpmP6(var out, surf)
+		}
+		out
+	}
+}

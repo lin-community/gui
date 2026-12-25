@@ -58,7 +58,9 @@ fun FilterPrintableAscii(s: String) -> String {
 }
 
 fun InsertStringAt(s: String, cursor: I64, ins: String) -> String {
-	if ins.Len() == 0 { return s }
+	if ins.Len() == 0 {
+		return s
+	}
 	let pos = ClampI64(cursor, 0, s.Len())
 	let sb = StringBuilder.New()
 	var i = 0
@@ -75,7 +77,9 @@ fun InsertStringAt(s: String, cursor: I64, ins: String) -> String {
 }
 
 fun DeleteByteAt(s: String, idx: I64) -> String {
-	if idx < 0 || idx >= s.Len() { return s }
+	if idx < 0 || idx >= s.Len() {
+		return s
+	}
 	let sb = StringBuilder.New()
 	var i = 0
 	for i < s.Len() {
@@ -147,8 +151,16 @@ def UiContext {
 		let theme = st.theme
 		let scale = MaxI64(1, theme.fontScale)
 		let textSize = st.measureCache.Measure(label, scale)
-		let autoW = if width > 0.0 { width } else { MaxF64(textSize.x + theme.padding * 2.0, 64.0) }
-		let autoH = if height > 0.0 { height } else { MaxF64(theme.itemHeight, textSize.y + 10.0) }
+		let autoW = if width > 0.0 {
+			width
+		} else {
+			MaxF64(textSize.x + theme.padding * 2.0, 64.0)
+		}
+		let autoH = if height > 0.0 {
+			height
+		} else {
+			MaxF64(theme.itemHeight, textSize.y + 10.0)
+		}
 		let rect = st.layout.AllocateRect(autoW, autoH)
 
 		let id = self.MakeId("btn:" + label)
@@ -192,8 +204,16 @@ def UiContext {
 			}
 		}
 
-		let borderColor = if focused { theme.borderFocused } else { theme.border }
-		let txtColor = if primary { theme.accentText } else { theme.text }
+		let borderColor = if focused {
+			theme.borderFocused
+		} else {
+			theme.border
+		}
+		let txtColor = if primary {
+			theme.accentText
+		} else {
+			theme.text
+		}
 
 		st.drawList.FillRoundedRect(rect, theme.cornerRadius, bgColor)
 		st.drawList.StrokeRect(rect, borderColor, theme.borderWidth)
@@ -280,7 +300,11 @@ def UiContext {
 			}
 		}
 
-		let borderColor = if focused { theme.borderFocused } else { theme.border }
+		let borderColor = if focused {
+			theme.borderFocused
+		} else {
+			theme.border
+		}
 
 		st.drawList.FillRoundedRect(boxRect, 3.0, fillColor)
 		st.drawList.StrokeRect(boxRect, borderColor, theme.borderWidth)
@@ -338,8 +362,16 @@ def UiContext {
 		let isSel = selected || clicked
 		let outerY = rect.y + (rect.height - dotSize) * 0.5
 		let outerRect = Rect.New(rect.x, outerY, dotSize, dotSize)
-		let outerBg = if hovered { theme.controlHover } else { theme.inputBg }
-		let borderColor = if focused || isSel { theme.borderFocused } else { theme.border }
+		let outerBg = if hovered {
+			theme.controlHover
+		} else {
+			theme.inputBg
+		}
+		let borderColor = if focused || isSel {
+			theme.borderFocused
+		} else {
+			theme.border
+		}
 
 		st.drawList.FillRoundedRect(outerRect, dotSize * 0.5, outerBg)
 		st.drawList.StrokeRect(outerRect, borderColor, theme.borderWidth)
@@ -372,7 +404,11 @@ def UiContext {
 		var curVal = ClampF64(value, lo, hi)
 		var changed = false
 
-		let headerH = if label.Len() > 0 { theme.LineHeight() + 4.0 } else { 0.0 }
+		let headerH = if label.Len() > 0 {
+			theme.LineHeight() + 4.0
+		} else {
+			0.0
+		}
 		let trackAreaH = 18.0
 		let totalH = headerH + trackAreaH
 		let availW = MaxF64(80.0, st.layout.AvailableWidth())
@@ -441,7 +477,11 @@ def UiContext {
 			st.drawList.Text(Vec2.New(valX, rect.y), valStr, theme.textMuted, scale)
 		}
 
-		let norm = if span > 0.0 { ClampF64((curVal - lo) / span, 0.0, 1.0) } else { 0.0 }
+		let norm = if span > 0.0 {
+			ClampF64((curVal - lo) / span, 0.0, 1.0)
+		} else {
+			0.0
+		}
 		let fillW = trackRect.width * norm
 
 		st.drawList.FillRoundedRect(trackRect, 3.0, theme.controlBg)
@@ -454,7 +494,11 @@ def UiContext {
 
 		let thumbW = 12.0
 		let thumbH = 14.0
-		let thumbX = ClampF64(trackRect.x + fillW - thumbW * 0.5, trackRect.x, MaxF64(trackRect.x, trackRect.Right() - thumbW))
+		let thumbX = ClampF64(
+			trackRect.x + fillW - thumbW * 0.5,
+			trackRect.x,
+			MaxF64(trackRect.x, trackRect.Right() - thumbW)
+		)
 		let thumbY = trackRect.CenterY() - thumbH * 0.5
 		let thumbRect = Rect.New(thumbX, thumbY, thumbW, thumbH)
 		let thumbColor = if active {

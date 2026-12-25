@@ -20,7 +20,9 @@ fun ParseHexNibble(b: U8) -> I64 {
 fun ParseHexByte(hi: U8, lo: U8) -> I64 {
 	let h = ParseHexNibble(hi)
 	let l = ParseHexNibble(lo)
-	if h < 0 || l < 0 { return -1 }
+	if h < 0 || l < 0 {
+		return -1
+	}
 	h * 16 + l
 }
 
@@ -115,25 +117,43 @@ def Color {
 	/// Parses CSS hex strings: `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` (with or without leading `#`).
 	pub fun ParseHex(hex: String) -> ?Color {
 		let n = hex.Len()
-		if n == 0 { return .None }
+		if n == 0 {
+			return .None
+		}
 		let start = if hex.ByteAt(0) == b'#' { 1 } else { 0 }
 		let len = n - start
 		if len == 3 || len == 4 {
 			let r0 = ParseHexNibble(hex.ByteAt(start))
 			let g0 = ParseHexNibble(hex.ByteAt(start + 1))
 			let b0 = ParseHexNibble(hex.ByteAt(start + 2))
-			if r0 < 0 || g0 < 0 || b0 < 0 { return .None }
-			let a0 = if len == 4 { ParseHexNibble(hex.ByteAt(start + 3)) } else { 15 }
-			if a0 < 0 { return .None }
+			if r0 < 0 || g0 < 0 || b0 < 0 {
+				return .None
+			}
+			let a0 = if len == 4 {
+				ParseHexNibble(hex.ByteAt(start + 3))
+			} else {
+				15
+			}
+			if a0 < 0 {
+				return .None
+			}
 			return .Some(Color.Rgba((r0 * 17) as U8, (g0 * 17) as U8, (b0 * 17) as U8, (a0 * 17) as U8))
 		}
 		if len == 6 || len == 8 {
 			let r = ParseHexByte(hex.ByteAt(start), hex.ByteAt(start + 1))
 			let g = ParseHexByte(hex.ByteAt(start + 2), hex.ByteAt(start + 3))
 			let b = ParseHexByte(hex.ByteAt(start + 4), hex.ByteAt(start + 5))
-			if r < 0 || g < 0 || b < 0 { return .None }
-			let a = if len == 8 { ParseHexByte(hex.ByteAt(start + 6), hex.ByteAt(start + 7)) } else { 255 }
-			if a < 0 { return .None }
+			if r < 0 || g < 0 || b < 0 {
+				return .None
+			}
+			let a = if len == 8 {
+				ParseHexByte(hex.ByteAt(start + 6), hex.ByteAt(start + 7))
+			} else {
+				255
+			}
+			if a < 0 {
+				return .None
+			}
 			return .Some(Color.Rgba(r as U8, g as U8, b as U8, a as U8))
 		}
 		.None
@@ -157,7 +177,12 @@ def Color {
 		let g = RoundToI64(a.g as F64 * inv + b.g as F64 * f)
 		let bl = RoundToI64(a.b as F64 * inv + b.b as F64 * f)
 		let al = RoundToI64(a.a as F64 * inv + b.a as F64 * f)
-		Color.Rgba(ClampI64(r, 0, 255) as U8, ClampI64(g, 0, 255) as U8, ClampI64(bl, 0, 255) as U8, ClampI64(al, 0, 255) as U8)
+		Color.Rgba(
+			ClampI64(r, 0, 255) as U8,
+			ClampI64(g, 0, 255) as U8,
+			ClampI64(bl, 0, 255) as U8,
+			ClampI64(al, 0, 255) as U8
+		)
 	}
 }
 
