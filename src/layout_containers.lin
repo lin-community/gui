@@ -247,7 +247,7 @@ def LayoutStack {
 			viewport.x - scrollOffset.x,
 			viewport.y - scrollOffset.y,
 			viewport.width,
-			1000000.0
+			1000000.0,
 		)
 		var f = MakeFrame(.Scroll, .Vertical, align, virtualBounds, clip, spacing)
 		f.viewport = viewport

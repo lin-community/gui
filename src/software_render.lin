@@ -107,7 +107,7 @@ def SoftwareSurface {
 				dirtyClip.y0,
 				dirtyClip.x1 - dirtyClip.x0,
 				dirtyClip.y1 - dirtyClip.y0,
-				bg.ToU32()
+				bg.ToU32(),
 			)
 			surf.SetClip(IntClipToDraw2d(curClip))
 			var i = 0
@@ -170,7 +170,7 @@ def SoftwareSurface {
 	pub fun RenderWithGlyphBlitter(
 		var self,
 		list: DrawList,
-		blitter: (var draw2d.SurfaceRgba, I64, I64, String, U32, I64) -> Bool
+		blitter: (var draw2d.SurfaceRgba, I64, I64, String, U32, I64) -> Bool,
 	) {
 		if self.width <= 0 || self.height <= 0 {
 			return

@@ -124,7 +124,7 @@ fun TestDirtyRectTrackingAndPromotion(t: ^testing.Test) {
 	surf.MarkDirty(Rect.New(55.0, 25.0, 45.0, 25.0))
 	t.Assert(
 		RectsApproxEqual(surf.DirtyRect(), Rect.New(0.0, 0.0, 200.0, 100.0)),
-		"dirty area >70% promotes to full screen"
+		"dirty area >70% promotes to full screen",
 	)
 
 	// Resize resets dirtyRect and clipStack while preserving render options.
@@ -195,7 +195,7 @@ fun TestSurfaceBoundsCloneAndAdversarialDirtyInputs(t: ^testing.Test) {
 	t.Assert(!orig.DirtyRect().IsEmpty(), "clearing clone dirtyRect does not affect original")
 	t.Assert(
 		RectsApproxEqual(orig.ActiveClip(), Rect.New(2.0, 2.0, 20.0, 20.0)),
-		"popping clone clip does not affect original"
+		"popping clone clip does not affect original",
 	)
 
 	// Unbalanced PushClip/PopClip inside DrawList never escapes dirtyRect or leaks clipStack depth.
@@ -213,7 +213,7 @@ fun TestSurfaceBoundsCloneAndAdversarialDirtyInputs(t: ^testing.Test) {
 	t.Assert(guarded.GetPixel(15, 15) == Color.Green(), "pixels inside dirtyRect are drawn")
 	t.Assert(
 		RectsApproxEqual(guarded.ActiveClip(), Rect.New(0.0, 0.0, 64.0, 64.0)),
-		"clipStack restored after unbalanced DrawList"
+		"clipStack restored after unbalanced DrawList",
 	)
 }
 
@@ -293,7 +293,7 @@ fun TestDifferentialFillRectDelegation(t: ^testing.Test) {
 				LcgRange(var rng, 256) as U8,
 				LcgRange(var rng, 256) as U8,
 				LcgRange(var rng, 256) as U8,
-				LcgRange(var rng, 256) as U8
+				LcgRange(var rng, 256) as U8,
 			)
 		}
 		let src = if i % 5 == 0 {
@@ -305,7 +305,7 @@ fun TestDifferentialFillRectDelegation(t: ^testing.Test) {
 				LcgRange(var rng, 256) as U8,
 				LcgRange(var rng, 256) as U8,
 				LcgRange(var rng, 256) as U8,
-				LcgRange(var rng, 256) as U8
+				LcgRange(var rng, 256) as U8,
 			)
 		}
 		surf.Clear(dst)

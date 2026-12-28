@@ -101,7 +101,11 @@ fun TestGeometryColorAndTheme(t: ^testing.Test) {
 	t.Assert(blended.b >= 99u8 && blended.b <= 101u8, "Alpha blend blue midpoint")
 
 	// Theme presets & customization
-	let dark = Theme.Dark().WithAccent(Color.Rgb(236u8, 72u8, 153u8)).WithFontScale(2).WithCornerRadius(6.0).WithSpacing(12.0)
+	let dark = Theme.Dark()
+		.WithAccent(Color.Rgb(236u8, 72u8, 153u8))
+		.WithFontScale(2)
+		.WithCornerRadius(6.0)
+		.WithSpacing(12.0)
 	let light = Theme.Light()
 	t.Assert(dark.background.r < light.background.r, "Dark theme darker than Light theme")
 	t.Equal(dark.fontScale, 2)
@@ -158,7 +162,7 @@ fun TestLayoutVStackHStackFlexPaddingAlignAndGrid(t: ^testing.Test) {
 	_ = ls.End()
 	t.Assert(
 		ApproxEq(f0.x, 0.0, 0.01) && ApproxEq(f0.width, 100.0, 0.01) && ApproxEq(f0.y, 50.0, 0.01),
-		"FlexHStack slot 0"
+		"FlexHStack slot 0",
 	)
 	// Remaining = 400 - 20 - 100 = 280 => 140 each
 	t.Assert(ApproxEq(f1.x, 110.0, 0.01) && ApproxEq(f1.width, 140.0, 0.01), "FlexHStack slot 1")
@@ -424,7 +428,7 @@ fun TestScrollAreaWheelClampingAndClippedHitTesting(t: ^testing.Test) {
 
 	// Frame 1: Measure content height (8 buttons inside 80px viewport)
 	ui.BeginFrame(GuiInput.New())
-	let s1 = ui.ScrollArea("items", 80.0, () => {
+	let s1 = ui.ScrollArea("items", 80.0) { =>
 		var i = 0
 		for i < 8 {
 			ui.PushIdInt(i)
@@ -434,7 +438,7 @@ fun TestScrollAreaWheelClampingAndClippedHitTesting(t: ^testing.Test) {
 			ui.PopId()
 			i += 1
 		}
-	})
+	}
 	let dl1 = ui.EndFrame()
 	t.Assert(s1.contentHeight > 80.0, "Scroll content overflows viewport")
 	t.Assert(s1.maxScrollY > 100.0, "Positive maxScrollY")
@@ -443,7 +447,7 @@ fun TestScrollAreaWheelClampingAndClippedHitTesting(t: ^testing.Test) {
 	// Frame 2a: Clicking a visible row inside viewport (Row 0 at y = 15) DOES trigger click
 	clickedIdx.value = -1
 	ui.BeginFrame(GuiInput.New().WithClick(60.0, 15.0))
-	_ = ui.ScrollArea("items", 80.0, () => {
+	_ = ui.ScrollArea("items", 80.0) { =>
 		var i = 0
 		for i < 8 {
 			ui.PushIdInt(i)
@@ -453,14 +457,14 @@ fun TestScrollAreaWheelClampingAndClippedHitTesting(t: ^testing.Test) {
 			ui.PopId()
 			i += 1
 		}
-	})
+	}
 	_ = ui.EndFrame()
 	t.Equal(clickedIdx.value, 0)
 
 	// Frame 2b: Clicking below the 80px scroll viewport (at y = 120) must NOT trigger hidden scrolled-out rows!
 	clickedIdx.value = -1
 	ui.BeginFrame(GuiInput.New().WithClick(60.0, 120.0))
-	_ = ui.ScrollArea("items", 80.0, () => {
+	_ = ui.ScrollArea("items", 80.0) { =>
 		var i = 0
 		for i < 8 {
 			ui.PushIdInt(i)
@@ -470,13 +474,13 @@ fun TestScrollAreaWheelClampingAndClippedHitTesting(t: ^testing.Test) {
 			ui.PopId()
 			i += 1
 		}
-	})
+	}
 	_ = ui.EndFrame()
 	t.Equal(clickedIdx.value, -1)
 
 	// Frame 3: Scroll down 60px with mouse wheel while pointer is inside viewport
 	ui.BeginFrame(GuiInput.New().WithMousePos(60.0, 40.0).WithScroll(0.0, 60.0))
-	let s3 = ui.ScrollArea("items", 80.0, () => {
+	let s3 = ui.ScrollArea("items", 80.0) { =>
 		var i = 0
 		for i < 8 {
 			ui.PushIdInt(i)
@@ -484,13 +488,13 @@ fun TestScrollAreaWheelClampingAndClippedHitTesting(t: ^testing.Test) {
 			ui.PopId()
 			i += 1
 		}
-	})
+	}
 	_ = ui.EndFrame()
 	t.Assert(ApproxEq(s3.offset.y, 60.0, 0.01), "ScrollArea scrolled down 60px")
 
 	// Frame 4: Overscroll by +9999px clamps cleanly to maxScrollY
 	ui.BeginFrame(GuiInput.New().WithMousePos(60.0, 40.0).WithScroll(0.0, 9999.0))
-	let s4 = ui.ScrollArea("items", 80.0, () => {
+	let s4 = ui.ScrollArea("items", 80.0) { =>
 		var i = 0
 		for i < 8 {
 			ui.PushIdInt(i)
@@ -498,7 +502,7 @@ fun TestScrollAreaWheelClampingAndClippedHitTesting(t: ^testing.Test) {
 			ui.PopId()
 			i += 1
 		}
-	})
+	}
 	_ = ui.EndFrame()
 	t.Assert(ApproxEq(s4.offset.y, s4.maxScrollY, 0.01), "Overscroll clamps to maxScrollY")
 }
@@ -545,7 +549,7 @@ fun TestDrawListClipStackAndSoftwareRasterizerPixels(t: ^testing.Test) {
 
 	ui.BeginFrame(GuiInput.New().WithMousePos(60.0, 90.0))
 	ui.BeginPadding(EdgeInsets.All(8.0))
-	_ = ui.Panel("Lin Pure GUI", 224.0, () => {
+	_ = ui.Panel("Lin Pure GUI", 224.0) { =>
 		_ = ui.Heading("Dashboard")
 		_ = ui.Tabs("nav", tabs, 0)
 		_ = ui.ProgressBar(0.65)
@@ -553,7 +557,7 @@ fun TestDrawListClipStackAndSoftwareRasterizerPixels(t: ^testing.Test) {
 		_ = ui.Slider("Opacity", 0.75, 0.0, 1.0)
 		_ = ui.TextInput("search", "Hello", "Search...")
 		_ = ui.PrimaryButton("Launch")
-	})
+	}
 	_ = ui.EndLayout()
 	let frameDrawList = ui.EndFrame()
 	t.Assert(frameDrawList.Len() > 15, "Full UI emits rich DrawList")
@@ -590,22 +594,22 @@ fun TestExtendedWidgetsTextEditingLinesAndRoundedRects(t: ^testing.Test) {
 	ui.BeginFrame(GuiInput.New().WithClick(240.0, 70.0))
 	ui.FillBackground()
 	ui.BeginFlexHStack(cols, 10.0, .Stretch, 180.0)
-	_ = ui.Card("Left", 180.0, () => {
+	_ = ui.Card("Left", 180.0) { =>
 		_ = ui.MutedLabel("Status")
 		ui.PushId("left")
 		if ui.Button("Run") {
 			leftClicks.value += 1
 		}
 		ui.PopId()
-	})
-	_ = ui.Card("Right", 180.0, () => {
+	}
+	_ = ui.Card("Right", 180.0) { =>
 		_ = ui.Label("Actions")
 		ui.PushId("right")
 		if ui.Button("Run") {
 			rightClicks.value += 1
 		}
 		ui.PopId()
-	})
+	}
 	_ = ui.EndLayout()
 	let dl = ui.EndFrame()
 	t.Equal(leftClicks.value, 0)
@@ -842,11 +846,11 @@ fun TestLayoutCacheHitAndInvalidation(t: ^testing.Test) {
 	t.Equal(ui.LayoutCacheInvalidations(), 0)
 	t.Assert(
 		ApproxEq(s1.label.x, s2.label.x, 0.001) && ApproxEq(s1.label.y, s2.label.y, 0.001),
-		"cached label rect matches"
+		"cached label rect matches",
 	)
 	t.Assert(
 		ApproxEq(s1.separator.x, s2.separator.x, 0.001) && ApproxEq(s1.separator.width, s2.separator.width, 0.001),
-		"cached separator rect matches"
+		"cached separator rect matches",
 	)
 	t.Equal(d1.Len(), d2.Len())
 
@@ -912,7 +916,7 @@ fun TestLayoutCacheReplayStandaloneAndStructureChange(t: ^testing.Test) {
 	t.Equal(ls.CacheInvalidations(), 0)
 	t.Assert(
 		ApproxEq(a.x, b.x, 0.001) && ApproxEq(a.y, b.y, 0.001) && ApproxEq(a.width, b.width, 0.001),
-		"standalone replay matches"
+		"standalone replay matches",
 	)
 
 	ls.InvalidateCache()
@@ -1012,7 +1016,7 @@ fun TestLayoutCacheFlexSpecsAndMidFrameInvalidation(t: ^testing.Test) {
 	t.Assert(ApproxEq(a4.width, 90.0, 0.001), "rebuilt frame replays correctly")
 	t.Assert(
 		ls.CacheMisses() == 0 && ls.CacheHits() > 0 && ls.CacheInvalidations() == 0,
-		"frame after repair replays cleanly"
+		"frame after repair replays cleanly",
 	)
 }
 
@@ -1109,7 +1113,7 @@ fun TestDraw2dReuseFontColorAndPpmExport(t: ^testing.Test) {
 	t.Assert(Color.AlphaBlend(dstZero, srcSemi) == srcSemi, "Transparent dst becomes src")
 	t.Assert(
 		Color.AlphaBlend(dstOpaque, Color.Rgb(1u8, 2u8, 3u8)) == Color.Rgb(1u8, 2u8, 3u8),
-		"Opaque src replaces dst"
+		"Opaque src replaces dst",
 	)
 
 	// Netpbm P3/P6 export via shared draw2d SurfaceRgba exporters keeps exact bytes.
@@ -1126,7 +1130,7 @@ fun TestDraw2dReuseFontColorAndPpmExport(t: ^testing.Test) {
 	}
 
 	// Empty surface PPM headers remain valid after adapter conversion.
-	var emptySurf = SoftwareSurface.NewFilled(0, 0, Color.Black())
+	let emptySurf = SoftwareSurface.NewFilled(0, 0, Color.Black())
 	t.Assert(emptySurf.ToPpmP3() == "P3\n0 0\n255\n", "Empty PPM P3 header")
 	let emptyP6 = emptySurf.ToPpmP6()
 	let expectedEmptyP6: List[U8] = [80, 54, 10, 48, 32, 48, 10, 50, 53, 53, 10]
@@ -1142,7 +1146,7 @@ fun BuildBenchmarkUiScene(ui: UiContext) -> DrawList {
 	ui.BeginFrame(GuiInput.New().WithMousePos(40.0, 80.0))
 	ui.FillBackground()
 	ui.BeginPadding(EdgeInsets.All(8.0))
-	_ = ui.Panel("Bench Panel", 200.0, () => {
+	_ = ui.Panel("Bench Panel", 200.0) { =>
 		_ = ui.Heading("Benchmark")
 		_ = ui.ProgressBar(0.5)
 		_ = ui.Checkbox("Option A", true)
@@ -1151,7 +1155,7 @@ fun BuildBenchmarkUiScene(ui: UiContext) -> DrawList {
 		_ = ui.TextInput("name", "Lin GUI", "Type...")
 		_ = ui.Button("Apply")
 		_ = ui.PrimaryButton("Save")
-	})
+	}
 	_ = ui.EndLayout()
 	ui.EndFrame()
 }
@@ -1185,21 +1189,21 @@ fun BenchGuiLayoutReplayCached(b: ^testing.Bench) {
 	let ls = box LayoutStack.New(Rect.New(0.0, 0.0, 320.0, 240.0))
 	let specs: List[SizeSpec] = [.Fixed(70.0), .Flex(1.0), .Flex(1.0)]
 	_ = RunLayoutReplayBenchScene(ls, specs)
-	b.Iter(() => {
+	b.Iter { =>
 		let v = RunLayoutReplayBenchScene(ls, specs)
 		b.Keep(v)
-	})
+	}
 }
 
 @Bench
 fun BenchGuiLayoutReplayUncached(b: ^testing.Bench) {
 	let ls = box LayoutStack.New(Rect.New(0.0, 0.0, 320.0, 240.0))
 	let specs: List[SizeSpec] = [.Fixed(70.0), .Flex(1.0), .Flex(1.0)]
-	b.Iter(() => {
+	b.Iter { =>
 		ls.InvalidateCache()
 		let v = RunLayoutReplayBenchScene(ls, specs)
 		b.Keep(v)
-	})
+	}
 }
 
 @Bench
@@ -1207,21 +1211,21 @@ fun BenchGuiFrameBuild(b: ^testing.Bench) {
 	let ui = UiContext.New(320.0, 240.0)
 	// Warm once so timed iterations exercise the cached layout replay path.
 	_ = BuildBenchmarkUiScene(ui)
-	b.Iter(() => {
+	b.Iter { =>
 		let dl = BuildBenchmarkUiScene(ui)
 		b.Keep(dl.Len())
-	})
+	}
 }
 
 @Bench
 fun BenchGuiFrameBuildUncached(b: ^testing.Bench) {
 	let ui = UiContext.New(320.0, 240.0)
 	_ = BuildBenchmarkUiScene(ui)
-	b.Iter(() => {
+	b.Iter { =>
 		ui.InvalidateLayout()
 		let dl = BuildBenchmarkUiScene(ui)
 		b.Keep(dl.Len())
-	})
+	}
 }
 
 @Bench
@@ -1231,9 +1235,9 @@ fun BenchGuiSoftwareRaster(b: ^testing.Bench) {
 	let holder = box PairedSurf{ surf: SoftwareSurface.NewFilled(320, 240, theme.background) }
 	let dl = BuildBenchmarkUiScene(ui)
 	b.SetBytes(320 * 240 * 4)
-	b.Iter(() => {
+	b.Iter { =>
 		holder.surf.Clear(theme.background)
 		holder.surf.Render(dl)
 		b.Keep(holder.surf.GetPixelU32(160, 120))
-	})
+	}
 }

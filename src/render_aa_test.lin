@@ -130,7 +130,7 @@ fun TestSoftwareSurfaceDpiScaling(t: ^testing.Test) {
 		t.Assert(rectArea >= expected - RoundToI64(2.0 * s), "scaled rect fills expected physical region")
 		t.Assert(
 			surf.GetPixel(FloorToI64(10.0 * s) - 1, FloorToI64(8.0 * s) + 2) == bg,
-			"pixel outside scaled rect stays bg"
+			"pixel outside scaled rect stays bg",
 		)
 
 		let textPixels = surf.CountNonBackgroundInRect(Rect.New(0.0, 20.0 * s, w as F64, h as F64 - 20.0 * s), bg)
@@ -193,7 +193,7 @@ fun TestRenderWithGlyphBlitterAndFallback(t: ^testing.Test) {
 				return true
 			}
 			false
-		}
+		},
 	)
 
 	t.Equal(stats.calls, 2)

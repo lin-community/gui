@@ -135,7 +135,7 @@ def SoftwareSurface {
 		end: Vec2,
 		color: Color,
 		thickness: F64,
-		clip: IntClip
+		clip: IntClip,
 	) {
 		if color.a == 0u8 || !(thickness > 0.0) || clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
 			return
@@ -154,7 +154,7 @@ def SoftwareSurface {
 		end: Vec2,
 		color: Color,
 		thickness: F64,
-		clip: IntClip
+		clip: IntClip,
 	) {
 		var x0 = RoundToI64(start.x)
 		var y0 = RoundToI64(start.y)
@@ -243,7 +243,7 @@ def SoftwareSurface {
 		ch: U8,
 		color: Color,
 		scale: I64,
-		clip: IntClip
+		clip: IntClip,
 	) {
 		if scale <= 0 || color.a == 0u8 || clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
 			return
@@ -311,7 +311,7 @@ def SoftwareSurface {
 		text: String,
 		color: Color,
 		scale: I64,
-		clip: IntClip
+		clip: IntClip,
 	) {
 		if scale <= 0 || text.Len() == 0 || color.a == 0u8 || clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
 			return

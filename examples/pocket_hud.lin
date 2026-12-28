@@ -37,7 +37,7 @@ pub fun Main() -> I64 {
 		physW,
 		physH,
 		theme.background,
-		gui.RenderOptions.WithDpiScale(dpiScale)
+		gui.RenderOptions.WithDpiScale(dpiScale),
 	)
 
 	// Hook for external vector font rasterizers (e.g. `lin-community/font`); return `false`
@@ -52,7 +52,7 @@ pub fun Main() -> I64 {
 			_ = color
 			_ = scale
 			false
-		}
+		},
 	)
 
 	let ppm = surface.ToPpmP6()

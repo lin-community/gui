@@ -497,7 +497,7 @@ def UiContext {
 		let thumbX = ClampF64(
 			trackRect.x + fillW - thumbW * 0.5,
 			trackRect.x,
-			MaxF64(trackRect.x, trackRect.Right() - thumbW)
+			MaxF64(trackRect.x, trackRect.Right() - thumbW),
 		)
 		let thumbY = trackRect.CenterY() - thumbH * 0.5
 		let thumbRect = Rect.New(thumbX, thumbY, thumbW, thumbH)

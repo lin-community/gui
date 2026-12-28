@@ -94,7 +94,7 @@ fun AllocFilledPixels(dims: SurfaceDims, packed: U32) -> List[U32] {
 	if dims.count <= 0 {
 		return []
 	}
-	var pixels = List[U32].WithCapacity(dims.count)
+	let pixels = List[U32].WithCapacity(dims.count)
 	// SAFETY: `dims.count` is validated within `MAX_SURFACE_PIXELS` and `pixels` was
 	// allocated with capacity `dims.count`; every element `[0, dims.count)` is immediately
 	// initialized by `draw2d.SurfaceRgba.ClearAll` below.
@@ -190,12 +190,12 @@ def SoftwareSurface {
 	/// Returns an independent deep copy of this surface (pixels, clip stack, render options, and dirty rect).
 	pub fun Clone(self) -> SoftwareSurface {
 		let n = self.pixels.Len()
-		var pixels = List[U32].WithCapacity(n)
+		let pixels = List[U32].WithCapacity(n)
 		if n > 0 {
 			pixels.AppendSlice(self.pixels.AsSlice())
 		}
 		let cn = self.clipStack.Len()
-		var clips = List[Rect].WithCapacity(cn)
+		let clips = List[Rect].WithCapacity(cn)
 		if cn > 0 {
 			clips.AppendSlice(self.clipStack.AsSlice())
 		}

@@ -26,7 +26,7 @@ pub enum SizeSpec {
 /// per-item `SizeSpec`, and fallback `autoSizes`.
 pub fun SolveFlexSizes(available: F64, spacing: F64, specs: List[SizeSpec], autoSizes: List[F64]) -> List[F64] {
 	let n = specs.Len()
-	var out: List[F64] = []
+	let out: List[F64] = []
 	if n == 0 {
 		return out
 	}
@@ -124,7 +124,7 @@ fun MakeFrame(
 	align: Align,
 	bounds: Rect,
 	clipRect: Rect,
-	spacing: F64
+	spacing: F64,
 ) -> LayoutFrame {
 	LayoutFrame{
 		kind: kind
@@ -161,7 +161,7 @@ pub struct LayoutStack {
 def LayoutStack {
 	/// Creates a new `LayoutStack` rooted at `rootBounds` with a default vertical stretch container.
 	pub fun New(rootBounds: Rect) -> LayoutStack {
-		var frames: List[LayoutFrame] = []
+		let frames: List[LayoutFrame] = []
 		frames.Push(MakeFrame(.Stack, .Vertical, .Stretch, rootBounds, rootBounds, 0.0))
 		LayoutStack{ frames: frames; rootBounds: rootBounds; cache: NewLayoutCache() }
 	}
@@ -566,7 +566,7 @@ def LayoutStack {
 				popped.bounds.x - popped.insets.left,
 				popped.bounds.y - popped.insets.top,
 				usedW,
-				usedH
+				usedH,
 			)
 			_ => Rect.New(popped.bounds.x, popped.bounds.y, usedW, usedH)
 		}

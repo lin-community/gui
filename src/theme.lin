@@ -181,7 +181,7 @@ def Color {
 			ClampI64(r, 0, 255) as U8,
 			ClampI64(g, 0, 255) as U8,
 			ClampI64(bl, 0, 255) as U8,
-			ClampI64(al, 0, 255) as U8
+			ClampI64(al, 0, 255) as U8,
 		)
 	}
 }

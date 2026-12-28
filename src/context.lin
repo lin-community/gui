@@ -115,7 +115,7 @@ def GuiInput {
 
 	pub fun WithKey(self, key: Key) -> GuiInput {
 		var inp = self
-		var keys: List[KeyEvent] = []
+		let keys: List[KeyEvent] = []
 		var i = 0
 		for i < inp.keysPressed.Len() {
 			keys.Push(inp.keysPressed[i])
@@ -130,7 +130,7 @@ def GuiInput {
 
 	pub fun WithKeyMod(self, key: Key, shift: Bool, ctrl: Bool, alt: Bool) -> GuiInput {
 		var inp = self
-		var keys: List[KeyEvent] = []
+		let keys: List[KeyEvent] = []
 		var i = 0
 		for i < inp.keysPressed.Len() {
 			keys.Push(inp.keysPressed[i])
