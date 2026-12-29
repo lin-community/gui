@@ -1,0 +1,150 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestGpuTessellationBatchingAndOomBounds(t: ^testing.Test) {
+	var dl = DrawList.New()
+	dl.FillRect(Rect.New(0.0, 0.0, 100.0, 40.0), Color.Rgb(10u8, 20u8, 30u8))
+	dl.StrokeRect(Rect.New(4.0, 4.0, 92.0, 32.0), Color.Rgb(255u8, 255u8, 255u8), 2.0)
+	dl.FillRoundedRect(Rect.New(10.0, 10.0, 40.0, 20.0), 6.0, Color.Rgb(34u8, 211u8, 238u8))
+	dl.Line(Vec2.New(0.0, 0.0), Vec2.New(50.0, 50.0), Color.Rgb(255u8, 0u8, 0u8), 2.0)
+	dl.PushClip(Rect.New(5.0, 5.0, 50.0, 30.0))
+	dl.Text(Vec2.New(8.0, 8.0), "Hi", Color.Rgb(255u8, 255u8, 255u8), 1)
+	dl.PopClip()
+
+	let data = TessellateDrawList(dl, 200.0, 100.0)
+	t.Assert(data.vertices.Len() > 0)
+	t.Assert(data.indices.Len() > 0)
+	t.Equal(data.indices.Len() % 3, 0)
+	t.Equal(data.batches.Len(), 2) // unclipped batch + clipped text batch
+	t.Assert(!data.batches[0].hasClip)
+	t.Assert(data.batches[1].hasClip)
+	t.Equal(data.droppedCommands, 0)
+
+	var backend = MockGpuRenderBackend.New()
+	t.Assert(backend.SubmitFrame(200, 100, data))
+	t.Equal(backend.submitCount, 1)
+	t.Equal(backend.lastBatchCount, 2)
+	t.Assert(!backend.SubmitFrame(0, 100, data)) // invalid viewport rejected
+
+	// Stress OOM vertex cap: pushing 20k rects must saturate cleanly at MAX_GPU_VERTICES!
+	var bomb = DrawList.New()
+	var i: I64 = 0
+	for i < 20000 {
+		bomb.FillRect(Rect.New(0.0, 0.0, 1.0, 1.0), Color.Rgb(255u8, 255u8, 255u8))
+		i += 1
+	}
+	let capped = TessellateDrawList(bomb, 800.0, 600.0)
+	t.Assert(capped.vertices.Len() <= MAX_GPU_VERTICES)
+	t.Assert(capped.indices.Len() <= MAX_GPU_INDICES)
+	t.Assert(capped.droppedCommands > 0)
+}
+
+@Test
+fun TestWindowClipboardImeAndAccessibilityTree(t: ^testing.Test) {
+	// 1. WindowHost & ClipboardHost
+	var win = MockWindowHost.New(1280, 720, 2.0)
+	win.SetTitle("lin-gui")
+	t.Equal(win.title, "lin-gui")
+	t.Equal(win.DpiScale(), 2.0)
+	win.SimulateResize(-10, 999999)
+	t.Equal(win.Width(), 0)
+	t.Equal(win.Height(), 16384)
+	win.SimulateFocus(false)
+	t.Assert(!win.Focused())
+	win.RequestClose()
+	t.Assert(win.ShouldClose())
+
+	var clip = MockClipboardHost.New(12)
+	t.Assert(clip.SetText("lin-gui"))
+	t.Equal(clip.GetText(), "lin-gui")
+	t.Assert(!clip.SetText("too-long-payload"))
+	t.Equal(clip.GetText(), "lin-gui")
+	clip.Clear()
+	t.Equal(clip.GetText(), "")
+
+	// 2. UTF-8 safe ImeInputState (CJK + emoji + truncation + commit/cancel)
+	var ime = ImeInputState.New(10)
+	ime.Start()
+	ime.SetPreedit("中文😀", 4, 8, 1) // misaligned caret & inverted sel
+	t.Equal(ime.preedit, "中文😀") // 3 + 3 + 4 = 10B exact
+	t.Equal(ime.caret, 3) // floored from 4 to '文'
+	t.Equal(ime.selStart, 0)
+	t.Equal(ime.selEnd, 6) // floored from 8 to '😀'
+	ime.MoveCaretRight()
+	t.Equal(ime.caret, 6)
+	ime.MoveCaretLeft()
+	t.Equal(ime.caret, 3)
+	ime.SetPreedit("一二三四", 99, 0, 99) // 12B -> truncated cleanly to 9B ("一二三")
+	t.Equal(ime.preedit, "一二三")
+	t.Equal(ime.ComposeText("[", "]"), "[一二三]")
+	t.Equal(ime.Commit(), "一二三")
+	t.Assert(!ime.active)
+	ime.Start()
+	ime.SetPreedit("丢弃", 6, 0, 6)
+	ime.Cancel()
+	t.Assert(!ime.active)
+	t.Equal(ime.preedit, "")
+
+	// 3. AccessibilityTree Tab/Shift+Tab focus ring + HitTest / FocusAt
+	var a11y = AccessibilityTree.New()
+	t.Assert(a11y.AddNode(A11yNode{
+		id: "lbl-title"
+		parentId: ""
+		role: .Label
+		label: "Settings"
+		bounds: Rect.New(0.0, 0.0, 200.0, 24.0)
+		focusable: false
+		checked: false
+		disabled: false
+	}))
+	t.Assert(a11y.AddNode(A11yNode{
+		id: "btn-save"
+		parentId: ""
+		role: .Button
+		label: "Save"
+		bounds: Rect.New(10.0, 40.0, 80.0, 30.0)
+		focusable: true
+		checked: false
+		disabled: false
+	}))
+	t.Assert(a11y.AddNode(A11yNode{
+		id: "chk-disabled"
+		parentId: ""
+		role: .Checkbox
+		label: "Locked"
+		bounds: Rect.New(10.0, 80.0, 80.0, 24.0)
+		focusable: true
+		checked: true
+		disabled: true
+	}))
+	t.Assert(a11y.AddNode(A11yNode{
+		id: "txt-name"
+		parentId: ""
+		role: .TextInput
+		label: "Name"
+		bounds: Rect.New(10.0, 120.0, 160.0, 28.0)
+		focusable: true
+		checked: false
+		disabled: false
+	}))
+	t.Assert(!a11y.AddNode(A11yNode{
+		id: "btn-save"
+		parentId: ""
+		role: .Button
+		label: "Duplicate"
+		bounds: Rect.Zero()
+		focusable: true
+		checked: false
+		disabled: false
+	}))
+	t.Assert(!a11y.SetFocus("chk-disabled"))
+	t.Equal(a11y.FocusNext(), "btn-save")
+	t.Equal(a11y.FocusNext(), "txt-name") // skipped disabled & non-focusable
+	t.Equal(a11y.FocusPrev(), "btn-save")
+	t.Equal(a11y.FocusPrev(), "txt-name") // wrapped backward
+	t.Assert(a11y.FocusAt(20.0, 50.0) == .Some("btn-save"))
+	t.Equal(a11y.FocusedId(), "btn-save")
+	t.Assert(a11y.HitTest(20.0, 88.0).IsNone()) // disabled node ignored
+}

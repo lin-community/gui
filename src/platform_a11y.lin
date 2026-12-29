@@ -1,0 +1,468 @@
+//! Host platform contracts (`WindowHost`, `ClipboardHost`, UTF-8 safe `ImeInputState`)
+//! and Accessibility Tree (`A11yRole`, `A11yNode`, `AccessibilityTree`) with deterministic
+//! keyboard `Tab`/`Shift+Tab` focus traversal and hit-testing synchronization.
+
+/// Hard byte cap for `MockClipboardHost` payloads (1 MiB).
+pub const MAX_CLIPBOARD_BYTES: I64 = 1048576
+
+/// Hard byte cap for `ImeInputState` preedit strings.
+pub const MAX_IME_PREEDIT_BYTES: I64 = 1024
+
+/// Hard node cap for `AccessibilityTree`.
+pub const MAX_A11Y_NODES: I64 = 4096
+
+// --- WindowHost & ClipboardHost DIP Traits ---
+
+/// Host window lifecycle and metrics DIP trait.
+pub trait WindowHost {
+	fun Width(self) -> I64
+	fun Height(self) -> I64
+	fun DpiScale(self) -> F64
+	fun Focused(self) -> Bool
+	fun SetTitle(var self, title: String)
+	fun RequestClose(var self)
+	fun ShouldClose(self) -> Bool
+}
+
+/// Deterministic headless `WindowHost` mock.
+pub struct MockWindowHost {
+	width: I64
+	height: I64
+	dpiScale: F64
+	focused: Bool
+	shouldClose: Bool
+	pub title: String
+}
+
+def MockWindowHost {
+	pub fun New(width: I64, height: I64, dpiScale: F64) -> MockWindowHost {
+		let s = if !(dpiScale == dpiScale) {
+			1.0
+		} else {
+			ClampF64(dpiScale, 0.25, 8.0)
+		}
+		MockWindowHost{
+			width: MaxI64(0, MinI64(width, 16384))
+			height: MaxI64(0, MinI64(height, 16384))
+			dpiScale: s
+			focused: true
+			shouldClose: false
+			title: ""
+		}
+	}
+
+	pub fun SimulateResize(var self, width: I64, height: I64) {
+		self.width = MaxI64(0, MinI64(width, 16384))
+		self.height = MaxI64(0, MinI64(height, 16384))
+	}
+
+	pub fun SimulateFocus(var self, focused: Bool) {
+		self.focused = focused
+	}
+}
+
+def MockWindowHost: WindowHost {
+	pub fun Width(self) -> I64 {
+		self.width
+	}
+
+	pub fun Height(self) -> I64 {
+		self.height
+	}
+
+	pub fun DpiScale(self) -> F64 {
+		self.dpiScale
+	}
+
+	pub fun Focused(self) -> Bool {
+		self.focused
+	}
+
+	pub fun SetTitle(var self, title: String) {
+		self.title = title
+	}
+
+	pub fun RequestClose(var self) {
+		self.shouldClose = true
+	}
+
+	pub fun ShouldClose(self) -> Bool {
+		self.shouldClose
+	}
+}
+
+/// Host clipboard DIP trait.
+pub trait ClipboardHost {
+	fun GetText(self) -> String
+	fun SetText(var self, text: String) -> Bool
+	fun Clear(var self)
+}
+
+/// Deterministic headless `ClipboardHost` enforcing `MAX_CLIPBOARD_BYTES`.
+pub struct MockClipboardHost {
+	text: String
+	pub maxBytes: I64
+}
+
+def MockClipboardHost {
+	pub fun New(maxBytes: I64) -> MockClipboardHost {
+		let cap = if maxBytes <= 0 || maxBytes > MAX_CLIPBOARD_BYTES {
+			MAX_CLIPBOARD_BYTES
+		} else {
+			maxBytes
+		}
+		MockClipboardHost{ text: ""; maxBytes: cap }
+	}
+}
+
+def MockClipboardHost: ClipboardHost {
+	pub fun GetText(self) -> String {
+		self.text
+	}
+
+	pub fun SetText(var self, text: String) -> Bool {
+		let cap = if self.maxBytes <= 0 || self.maxBytes > MAX_CLIPBOARD_BYTES {
+			MAX_CLIPBOARD_BYTES
+		} else {
+			self.maxBytes
+		}
+		if text.Len() > cap {
+			return false
+		}
+		self.text = text
+		true
+	}
+
+	pub fun Clear(var self) {
+		self.text = ""
+	}
+}
+
+// --- UTF-8 Safe IME Preedit State ---
+
+fun Utf8Floor(s: String, idx: I64) -> I64 {
+	let bs = s.Bytes()
+	let n = bs.Len()
+	var i = ClampI64(idx, 0, n)
+	for i > 0 && i < n && (bs[i] & 0xC0u8) == 0x80u8 {
+		i -= 1
+	}
+	i
+}
+
+fun Utf8Prev(s: String, idx: I64) -> I64 {
+	let cur = Utf8Floor(s, idx)
+	if cur <= 0 {
+		return 0
+	}
+	let bs = s.Bytes()
+	var i = cur - 1
+	for i > 0 && (bs[i] & 0xC0u8) == 0x80u8 {
+		i -= 1
+	}
+	i
+}
+
+fun Utf8Next(s: String, idx: I64) -> I64 {
+	let bs = s.Bytes()
+	let n = bs.Len()
+	let cur = Utf8Floor(s, idx)
+	if cur >= n {
+		return n
+	}
+	var i = cur + 1
+	for i < n && (bs[i] & 0xC0u8) == 0x80u8 {
+		i += 1
+	}
+	i
+}
+
+/// UTF-8-boundary-aligned Input Method Editor (IME) preedit state.
+pub struct ImeInputState {
+	pub preedit: String
+	pub caret: I64
+	pub selStart: I64
+	pub selEnd: I64
+	pub active: Bool
+	pub maxBytes: I64
+}
+
+def ImeInputState {
+	pub fun New(maxBytes: I64) -> ImeInputState {
+		let cap = if maxBytes <= 0 || maxBytes > MAX_IME_PREEDIT_BYTES {
+			MAX_IME_PREEDIT_BYTES
+		} else {
+			maxBytes
+		}
+		ImeInputState{
+			preedit: ""
+			caret: 0
+			selStart: 0
+			selEnd: 0
+			active: false
+			maxBytes: cap
+		}
+	}
+
+	pub fun Start(var self) {
+		self.active = true
+	}
+
+	pub fun SetPreedit(var self, text: String, caret: I64, selStart: I64, selEnd: I64) {
+		let cap = if self.maxBytes <= 0 || self.maxBytes > MAX_IME_PREEDIT_BYTES {
+			MAX_IME_PREEDIT_BYTES
+		} else {
+			self.maxBytes
+		}
+		let safeText = if text.Len() > cap {
+			text.Slice(0, Utf8Floor(text, cap))
+		} else {
+			text
+		}
+		let c = Utf8Floor(safeText, caret)
+		let rs = Utf8Floor(safeText, selStart)
+		let re = Utf8Floor(safeText, selEnd)
+		self.preedit = safeText
+		self.caret = c
+		self.selStart = MinI64(rs, re)
+		self.selEnd = MaxI64(rs, re)
+		self.active = safeText.Len() > 0 || self.active
+	}
+
+	pub fun MoveCaretLeft(var self) {
+		self.caret = Utf8Prev(self.preedit, self.caret)
+	}
+
+	pub fun MoveCaretRight(var self) {
+		self.caret = Utf8Next(self.preedit, self.caret)
+	}
+
+	pub fun Commit(var self) -> String {
+		let out = self.preedit
+		self.preedit = ""
+		self.caret = 0
+		self.selStart = 0
+		self.selEnd = 0
+		self.active = false
+		out
+	}
+
+	pub fun Cancel(var self) {
+		self.preedit = ""
+		self.caret = 0
+		self.selStart = 0
+		self.selEnd = 0
+		self.active = false
+	}
+
+	pub fun ComposeText(self, before: String, after: String) -> String {
+		if !self.active || self.preedit.Len() == 0 {
+			return before + after
+		}
+		before + self.preedit + after
+	}
+}
+
+// --- Accessibility Tree (A11y) ---
+
+/// Semantic accessibility role exposed to screen readers and automated test harnesses.
+pub enum A11yRole {
+	Window
+	Panel
+	Button
+	Checkbox
+	TextInput
+	Label
+	List
+	ListItem
+	Tab
+	Dialog
+}
+
+def A11yRole: Eq, ToString {
+	pub fun Eq(self, other: A11yRole) -> Bool {
+		self.ToString() == other.ToString()
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.Window => "window"
+			.Panel => "panel"
+			.Button => "button"
+			.Checkbox => "checkbox"
+			.TextInput => "text_input"
+			.Label => "label"
+			.List => "list"
+			.ListItem => "list_item"
+			.Tab => "tab"
+			.Dialog => "dialog"
+		}
+	}
+}
+
+/// Single accessible node capturing semantic role, label, screen bounds, and interactive state.
+pub struct A11yNode {
+	pub id: String
+	pub parentId: String
+	pub role: A11yRole
+	pub label: String
+	pub bounds: Rect
+	pub focusable: Bool
+	pub checked: Bool
+	pub disabled: Bool
+}
+
+/// Deterministic accessibility tree supporting bounded insertion, keyboard `Tab`/`Shift+Tab`
+/// focus traversal (skipping disabled/non-focusable nodes), and hit-test focus synchronization.
+pub struct AccessibilityTree {
+	nodes: List[A11yNode]
+	focusedId: String
+}
+
+def AccessibilityTree {
+	pub fun New() -> AccessibilityTree {
+		AccessibilityTree{ nodes: []; focusedId: "" }
+	}
+
+	pub fun Clear(var self) {
+		self.nodes.Clear()
+		self.focusedId = ""
+	}
+
+	pub fun Len(self) -> I64 {
+		self.nodes.Len()
+	}
+
+	pub fun FocusedId(self) -> String {
+		self.focusedId
+	}
+
+	/// Appends a node to the tree, rejecting empty IDs, duplicates, or trees exceeding `MAX_A11Y_NODES`.
+	pub fun AddNode(var self, node: A11yNode) -> Bool {
+		if node.id.Len() == 0 || self.nodes.Len() >= MAX_A11Y_NODES {
+			return false
+		}
+		var i: I64 = 0
+		for i < self.nodes.Len() {
+			if self.nodes[i].id == node.id {
+				return false
+			}
+			i += 1
+		}
+		self.nodes.Push(node)
+		true
+	}
+
+	pub fun GetById(self, id: String) -> ?A11yNode {
+		var i: I64 = 0
+		for i < self.nodes.Len() {
+			if self.nodes[i].id == id {
+				return .Some(self.nodes[i])
+			}
+			i += 1
+		}
+		.None
+	}
+
+	/// Focuses node `id` if it exists, is focusable, and is not disabled.
+	pub fun SetFocus(var self, id: String) -> Bool {
+		var i: I64 = 0
+		for i < self.nodes.Len() {
+			let n = self.nodes[i]
+			if n.id == id {
+				if !n.focusable || n.disabled {
+					return false
+				}
+				self.focusedId = id
+				return true
+			}
+			i += 1
+		}
+		false
+	}
+
+	/// Advances focus forward (`Tab`) to the next focusable, enabled node (wraps around).
+	pub fun FocusNext(var self) -> String {
+		let count = self.nodes.Len()
+		if count == 0 {
+			return ""
+		}
+		var curIdx: I64 = -1
+		var i: I64 = 0
+		for i < count {
+			if self.nodes[i].id == self.focusedId {
+				curIdx = i
+				break
+			}
+			i += 1
+		}
+		var step: I64 = 1
+		for step <= count {
+			let candIdx = (curIdx + step) % count
+			let n = self.nodes[candIdx]
+			if n.focusable && !n.disabled {
+				self.focusedId = n.id
+				return n.id
+			}
+			step += 1
+		}
+		self.focusedId = ""
+		""
+	}
+
+	/// Moves focus backward (`Shift+Tab`) to the previous focusable, enabled node (wraps around).
+	pub fun FocusPrev(var self) -> String {
+		let count = self.nodes.Len()
+		if count == 0 {
+			return ""
+		}
+		var curIdx: I64 = 0
+		var i: I64 = 0
+		for i < count {
+			if self.nodes[i].id == self.focusedId {
+				curIdx = i
+				break
+			}
+			i += 1
+		}
+		var step: I64 = 1
+		for step <= count {
+			let candIdx = (curIdx - step + count) % count
+			let n = self.nodes[candIdx]
+			if n.focusable && !n.disabled {
+				self.focusedId = n.id
+				return n.id
+			}
+			step += 1
+		}
+		self.focusedId = ""
+		""
+	}
+
+	/// Returns the topmost (last-inserted) non-disabled node containing `(px, py)`.
+	pub fun HitTest(self, px: F64, py: F64) -> ?A11yNode {
+		var i = self.nodes.Len() - 1
+		for i >= 0 {
+			let n = self.nodes[i]
+			if !n.disabled && n.bounds.ContainsXY(px, py) {
+				return .Some(n)
+			}
+			i -= 1
+		}
+		.None
+	}
+
+	/// Synchronizes focus to the topmost focusable node containing `(px, py)`, if any.
+	pub fun FocusAt(var self, px: F64, py: F64) -> ?String {
+		var i = self.nodes.Len() - 1
+		for i >= 0 {
+			let n = self.nodes[i]
+			if !n.disabled && n.focusable && n.bounds.ContainsXY(px, py) {
+				self.focusedId = n.id
+				return .Some(n.id)
+			}
+			i -= 1
+		}
+		.None
+	}
+}

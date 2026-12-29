@@ -1,0 +1,426 @@
+//! Renderer-agnostic GPU vertex/batch tessellation contract (`GpuVertex`, `GpuDrawBatch`,
+//! `GpuRenderBackend`) converting `DrawList` commands into indexed triangles with scissor
+//! clip batching and strict OOM vertex/index/batch bounds.
+
+/// Hard cap on generated vertices per tessellated frame (defends against OOM bombs).
+pub const MAX_GPU_VERTICES: I64 = 65536
+
+/// Hard cap on generated triangle indices per tessellated frame.
+pub const MAX_GPU_INDICES: I64 = 262144
+
+/// Hard cap on scissor-clip draw batches per tessellated frame.
+pub const MAX_GPU_BATCHES: I64 = 1024
+
+/// Maximum arc segments per rounded-rectangle corner.
+pub const MAX_CORNER_SEGMENTS: I64 = 8
+
+/// Packed renderer-agnostic 2D GPU vertex (`x, y, u, v, RGBA8888`).
+pub struct GpuVertex {
+	pub x: F32
+	pub y: F32
+	pub u: F32
+	pub v: F32
+	pub color: U32
+}
+
+/// Contiguous range of triangle indices sharing one scissor clip rectangle.
+pub struct GpuDrawBatch {
+	pub clip: Rect
+	pub hasClip: Bool
+	pub indexOffset: I64
+	pub indexCount: I64
+}
+
+/// Complete tessellated frame ready for submission to any `GpuRenderBackend`.
+pub struct GpuDrawData {
+	pub vertices: List[GpuVertex]
+	pub indices: List[U32]
+	pub batches: List[GpuDrawBatch]
+	pub droppedCommands: I64
+}
+
+/// Dependency-inversion trait implemented by GPU adapters (`wgpu`, Metal, Vulkan, WebGL2).
+pub trait GpuRenderBackend {
+	fun BackendName(self) -> String
+	fun SubmitFrame(var self, width: I64, height: I64, data: GpuDrawData) -> Bool
+}
+
+fun PackColorRgba(c: Color) -> U32 {
+	((c.r as U32) << 24u32) | ((c.g as U32) << 16u32) | ((c.b as U32) << 8u32) | (c.a as U32)
+}
+
+fun EnsureBatch(var data: GpuDrawData, clip: Rect, hasClip: Bool) -> Bool {
+	let n = data.batches.Len()
+	if n > 0 {
+		let last = data.batches[n - 1]
+		if last.hasClip == hasClip && last.clip.x == clip.x && last.clip.y == clip.y &&
+				last.clip.width == clip.width && last.clip.height == clip.height {
+			return true
+		}
+		if last.indexCount == 0 {
+			// Replace empty trailing batch in-place to avoid zero-index batch churn.
+			data.batches[n - 1] = GpuDrawBatch{
+				clip: clip
+				hasClip: hasClip
+				indexOffset: data.indices.Len()
+				indexCount: 0
+			}
+			return true
+		}
+	}
+	if n >= MAX_GPU_BATCHES {
+		data.droppedCommands += 1
+		return false
+	}
+	data.batches.Push(GpuDrawBatch{
+		clip: clip
+		hasClip: hasClip
+		indexOffset: data.indices.Len()
+		indexCount: 0
+	})
+	true
+}
+
+fun PushQuad(var data: GpuDrawData, x0: F64, y0: F64, x1: F64, y1: F64, rgba: U32, clip: Rect, hasClip: Bool) -> Bool {
+	if data.vertices.Len() > MAX_GPU_VERTICES - 4 || data.indices.Len() > MAX_GPU_INDICES - 6 {
+		data.droppedCommands += 1
+		return false
+	}
+	if !EnsureBatch(var data, clip, hasClip) {
+		return false
+	}
+	let base = data.vertices.Len() as U32
+	data.vertices.Push(GpuVertex{
+		x: x0 as F32
+		y: y0 as F32
+		u: 0.0 as F32
+		v: 0.0 as F32
+		color: rgba
+	})
+	data.vertices.Push(GpuVertex{
+		x: x1 as F32
+		y: y0 as F32
+		u: 1.0 as F32
+		v: 0.0 as F32
+		color: rgba
+	})
+	data.vertices.Push(GpuVertex{
+		x: x1 as F32
+		y: y1 as F32
+		u: 1.0 as F32
+		v: 1.0 as F32
+		color: rgba
+	})
+	data.vertices.Push(GpuVertex{
+		x: x0 as F32
+		y: y1 as F32
+		u: 0.0 as F32
+		v: 1.0 as F32
+		color: rgba
+	})
+	data.indices.Push(base)
+	data.indices.Push(base + 1u32)
+	data.indices.Push(base + 2u32)
+	data.indices.Push(base)
+	data.indices.Push(base + 2u32)
+	data.indices.Push(base + 3u32)
+	let bi = data.batches.Len() - 1
+	var b = data.batches[bi]
+	b.indexCount += 6
+	data.batches[bi] = b
+	true
+}
+
+fun PushLineQuad(
+	var data: GpuDrawData,
+	start: Vec2,
+	end: Vec2,
+	thickness: F64,
+	rgba: U32,
+	clip: Rect,
+	hasClip: Bool,
+) -> Bool {
+	let dx = end.x - start.x
+	let dy = end.y - start.y
+	let lenSq = dx * dx + dy * dy
+	if lenSq <= 0.0001 {
+		return true
+	}
+	// Newton-Raphson sqrt keeps this module 100% zero-dep across all targets.
+	var len = lenSq
+	var it: I64 = 0
+	for it < 12 {
+		len = 0.5 * (len + lenSq / len)
+		it += 1
+	}
+	if len <= 0.0 {
+		return true
+	}
+	let half = thickness * 0.5
+	let nx = -dy / len * half
+	let ny = dx / len * half
+	if data.vertices.Len() > MAX_GPU_VERTICES - 4 || data.indices.Len() > MAX_GPU_INDICES - 6 {
+		data.droppedCommands += 1
+		return false
+	}
+	if !EnsureBatch(var data, clip, hasClip) {
+		return false
+	}
+	let base = data.vertices.Len() as U32
+	data.vertices.Push(GpuVertex{
+		x: (start.x + nx) as F32
+		y: (start.y + ny) as F32
+		u: 0.0 as F32
+		v: 0.0 as F32
+		color: rgba
+	})
+	data.vertices.Push(GpuVertex{
+		x: (end.x + nx) as F32
+		y: (end.y + ny) as F32
+		u: 1.0 as F32
+		v: 0.0 as F32
+		color: rgba
+	})
+	data.vertices.Push(GpuVertex{
+		x: (end.x - nx) as F32
+		y: (end.y - ny) as F32
+		u: 1.0 as F32
+		v: 1.0 as F32
+		color: rgba
+	})
+	data.vertices.Push(GpuVertex{
+		x: (start.x - nx) as F32
+		y: (start.y - ny) as F32
+		u: 0.0 as F32
+		v: 1.0 as F32
+		color: rgba
+	})
+	data.indices.Push(base)
+	data.indices.Push(base + 1u32)
+	data.indices.Push(base + 2u32)
+	data.indices.Push(base)
+	data.indices.Push(base + 2u32)
+	data.indices.Push(base + 3u32)
+	let bi = data.batches.Len() - 1
+	var b = data.batches[bi]
+	b.indexCount += 6
+	data.batches[bi] = b
+	true
+}
+
+/// Tessellates a renderer-agnostic `DrawList` into bounded indexed GPU triangles grouped by scissor clip.
+pub fun TessellateDrawList(list: DrawList, viewportW: F64, viewportH: F64) -> GpuDrawData {
+	var data = GpuDrawData{
+		vertices: List[GpuVertex].WithCapacity(64)
+		indices: List[U32].WithCapacity(96)
+		batches: List[GpuDrawBatch].WithCapacity(8)
+		droppedCommands: 0
+	}
+	let fullClip = Rect.New(0.0, 0.0, MaxF64(0.0, viewportW), MaxF64(0.0, viewportH))
+	let clipStack: List[Rect] = []
+	let cmds = list.CommandsView()
+	var i: I64 = 0
+	for i < cmds.Len() {
+		let curHasClip = clipStack.Len() > 0
+		let curClip = if curHasClip {
+			clipStack[clipStack.Len() - 1]
+		} else {
+			fullClip
+		}
+		match cmds[i] {
+			.PushClip{ rect } => {
+				let eff = if curHasClip {
+					curClip.Intersect(rect)
+				} else {
+					fullClip.Intersect(rect)
+				}
+				clipStack.Push(eff)
+			}
+			.PopClip => {
+				if clipStack.Len() > 0 {
+					_ = clipStack.Pop()
+				}
+			}
+			.FillRect{ rect; color } => {
+				_ = PushQuad(
+					var data,
+					rect.x,
+					rect.y,
+					rect.Right(),
+					rect.Bottom(),
+					PackColorRgba(color),
+					curClip,
+					curHasClip,
+				)
+			}
+			.StrokeRect{ rect; color; thickness } => {
+				let t = MaxF64(1.0, thickness)
+				let c = PackColorRgba(color)
+				_ = PushQuad(var data, rect.x, rect.y, rect.Right(), rect.y + t, c, curClip, curHasClip)
+				_ = PushQuad(var data, rect.x, rect.Bottom() - t, rect.Right(), rect.Bottom(), c, curClip, curHasClip)
+				if rect.height > t * 2.0 {
+					_ = PushQuad(var data, rect.x, rect.y + t, rect.x + t, rect.Bottom() - t, c, curClip, curHasClip)
+					_ = PushQuad(
+						var data,
+						rect.Right() - t,
+						rect.y + t,
+						rect.Right(),
+						rect.Bottom() - t,
+						c,
+						curClip,
+						curHasClip,
+					)
+				}
+			}
+			.FillRoundedRect{ rect; radius; color } => {
+				let c = PackColorRgba(color)
+				let r = MinF64(MaxF64(0.0, radius), MinF64(rect.width, rect.height) * 0.5)
+				if r <= 0.5 {
+					_ = PushQuad(var data, rect.x, rect.y, rect.Right(), rect.Bottom(), c, curClip, curHasClip)
+				} else {
+					// Three-band inner approximation + chamfer quads (zero trig deps, crisp on all targets).
+					_ = PushQuad(var data, rect.x + r, rect.y, rect.Right() - r, rect.Bottom(), c, curClip, curHasClip)
+					_ = PushQuad(var data, rect.x, rect.y + r, rect.x + r, rect.Bottom() - r, c, curClip, curHasClip)
+					_ = PushQuad(
+						var data,
+						rect.Right() - r,
+						rect.y + r,
+						rect.Right(),
+						rect.Bottom() - r,
+						c,
+						curClip,
+						curHasClip,
+					)
+					let bevel = r * 0.35
+					_ = PushQuad(var data, rect.x + bevel, rect.y + bevel, rect.x + r, rect.y + r, c, curClip, curHasClip)
+					_ = PushQuad(
+						var data,
+						rect.Right() - r,
+						rect.y + bevel,
+						rect.Right() - bevel,
+						rect.y + r,
+						c,
+						curClip,
+						curHasClip,
+					)
+					_ = PushQuad(
+						var data,
+						rect.x + bevel,
+						rect.Bottom() - r,
+						rect.x + r,
+						rect.Bottom() - bevel,
+						c,
+						curClip,
+						curHasClip,
+					)
+					_ = PushQuad(
+						var data,
+						rect.Right() - r,
+						rect.Bottom() - r,
+						rect.Right() - bevel,
+						rect.Bottom() - bevel,
+						c,
+						curClip,
+						curHasClip,
+					)
+				}
+			}
+			.Line{ start; end; color; thickness } => {
+				_ = PushLineQuad(var data, start, end, MaxF64(1.0, thickness), PackColorRgba(color), curClip, curHasClip)
+			}
+			.Text{ pos; text; color; scale } => {
+				let c = PackColorRgba(color)
+				let sc = (if scale < 1 { 1 } else { scale }) as F64
+				let bytes = text.Bytes()
+				var penX = pos.x
+				var penY = pos.y
+				var bi: I64 = 0
+				for bi < bytes.Len() {
+					let ch = bytes[bi]
+					if ch == b'\n' {
+						penX = pos.x
+						penY += FONT_5X7_ADVANCE_Y as F64 * sc
+					} else if ch != b'\r' {
+						let glyph = Font5x7Glyph(ch)
+						if glyph != 0u64 {
+							var row: I64 = 0
+							for row < FONT_5X7_HEIGHT {
+								var col: I64 = 0
+								for col < FONT_5X7_WIDTH {
+									if Font5x7Pixel(ch, col, row) {
+										let px = penX + col as F64 * sc
+										let py = penY + row as F64 * sc
+										if !PushQuad(var data, px, py, px + sc, py + sc, c, curClip, curHasClip) {
+											return data
+										}
+									}
+									col += 1
+								}
+								row += 1
+							}
+						}
+						penX += FONT_5X7_ADVANCE_X as F64 * sc
+					}
+					bi += 1
+				}
+			}
+		}
+		i += 1
+	}
+	// Strip any trailing zero-index batch so backends only see drawable batches.
+	for data.batches.Len() > 0 && data.batches[data.batches.Len() - 1].indexCount == 0 {
+		_ = data.batches.Pop()
+	}
+	data
+}
+
+/// Deterministic headless `GpuRenderBackend` for CI, WASM, and unit verification.
+pub struct MockGpuRenderBackend {
+	pub submitCount: I64
+	pub lastWidth: I64
+	pub lastHeight: I64
+	pub lastVertexCount: I64
+	pub lastIndexCount: I64
+	pub lastBatchCount: I64
+}
+
+def MockGpuRenderBackend {
+	pub fun New() -> MockGpuRenderBackend {
+		MockGpuRenderBackend{
+			submitCount: 0
+			lastWidth: 0
+			lastHeight: 0
+			lastVertexCount: 0
+			lastIndexCount: 0
+			lastBatchCount: 0
+		}
+	}
+}
+
+def MockGpuRenderBackend: GpuRenderBackend {
+	pub fun BackendName(self) -> String {
+		"mock-gpu"
+	}
+
+	pub fun SubmitFrame(var self, width: I64, height: I64, data: GpuDrawData) -> Bool {
+		if width <= 0 || height <= 0 || data.vertices.Len() > MAX_GPU_VERTICES ||
+				data.indices.Len() > MAX_GPU_INDICES || data.batches.Len() > MAX_GPU_BATCHES {
+			return false
+		}
+		var i: I64 = 0
+		for i < data.batches.Len() {
+			let b = data.batches[i]
+			if b.indexOffset < 0 || b.indexCount < 0 || b.indexOffset > data.indices.Len() - b.indexCount {
+				return false
+			}
+			i += 1
+		}
+		self.submitCount += 1
+		self.lastWidth = width
+		self.lastHeight = height
+		self.lastVertexCount = data.vertices.Len()
+		self.lastIndexCount = data.indices.Len()
+		self.lastBatchCount = data.batches.Len()
+		true
+	}
+}
