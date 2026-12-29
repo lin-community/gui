@@ -112,10 +112,10 @@ def SoftwareSurface {
 			surf.SetClip(IntClipToDraw2d(curClip))
 			var i = 0
 			for i < cmds.Len() {
-				let cmd = cmds[i]
-				match cmd {
+				match cmds[i] {
 					.PushClip{ rect } => {
-						self.PushClip(ScaleRect(rect, s))
+						let sr = if s == 1.0 { rect } else { ScaleRect(rect, s) }
+						self.PushClip(sr)
 						curClip = RectToIntClip(self.ActiveClip(), w, h)
 						curClipRect = IntClipToRect(curClip)
 						surf.SetClip(IntClipToDraw2d(curClip))
@@ -129,29 +129,67 @@ def SoftwareSurface {
 						surf.SetClip(IntClipToDraw2d(curClip))
 					}
 					.FillRect{ rect; color } => {
-						if !curClipRect.IsEmpty() && RectsOverlap(CommandBounds(cmd, s), curClipRect) {
-							self.FillRectOn(var surf, ScaleRect(rect, s), color, curClip)
+						if !curClipRect.IsEmpty() && color.a != 0u8 && IsValidFiniteRect(rect) {
+							let sr = if s == 1.0 { rect } else { ScaleRect(rect, s) }
+							if BoundsOverlapClip(sr.x, sr.y, sr.x + sr.width, sr.y + sr.height, curClipRect) {
+								self.FillRectOn(var surf, sr, color, curClip)
+							}
 						}
 					}
 					.StrokeRect{ rect; color; thickness } => {
-						if !curClipRect.IsEmpty() && RectsOverlap(CommandBounds(cmd, s), curClipRect) {
-							self.StrokeRectOn(var surf, ScaleRect(rect, s), color, thickness * s, curClip)
+						if !curClipRect.IsEmpty() && color.a != 0u8 && thickness > 0.0 && IsValidFiniteRect(rect) {
+							let sr = if s == 1.0 { rect } else { ScaleRect(rect, s) }
+							if BoundsOverlapClip(sr.x, sr.y, sr.x + sr.width, sr.y + sr.height, curClipRect) {
+								self.StrokeRectOn(var surf, sr, color, thickness * s, curClip)
+							}
 						}
 					}
 					.FillRoundedRect{ rect; radius; color } => {
-						if !curClipRect.IsEmpty() && RectsOverlap(CommandBounds(cmd, s), curClipRect) {
-							self.FillRoundedRectOn(var surf, ScaleRect(rect, s), radius * s, color, curClip)
+						if !curClipRect.IsEmpty() && color.a != 0u8 && IsValidFiniteRect(rect) {
+							let sr = if s == 1.0 { rect } else { ScaleRect(rect, s) }
+							if BoundsOverlapClip(
+									sr.x - 1.0,
+									sr.y - 1.0,
+									sr.x + sr.width + 1.0,
+									sr.y + sr.height + 1.0,
+									curClipRect,
+								) {
+								self.FillRoundedRectOn(var surf, sr, radius * s, color, curClip)
+							}
 						}
 					}
 					.Line{ start; end; color; thickness } => {
-						if !curClipRect.IsEmpty() && RectsOverlap(CommandBounds(cmd, s), curClipRect) {
-							self.DrawLineOn(var surf, start.Scale(s), end.Scale(s), color, thickness * s, curClip)
+						if !curClipRect.IsEmpty() && color.a != 0u8 && thickness > 0.0 {
+							let p0 = if s == 1.0 { start } else { start.Scale(s) }
+							let p1 = if s == 1.0 { end } else { end.Scale(s) }
+							let pad = thickness * s * 0.5 + 1.5
+							let x0 = MinF64(p0.x, p1.x) - pad
+							let y0 = MinF64(p0.y, p1.y) - pad
+							let x1 = MaxF64(p0.x, p1.x) + pad
+							let y1 = MaxF64(p0.y, p1.y) + pad
+							if BoundsOverlapClip(x0, y0, x1, y1, curClipRect) {
+								self.DrawLineOn(var surf, p0, p1, color, thickness * s, curClip)
+							}
 						}
 					}
 					.Text{ pos; text; color; scale } => {
-						if !curClipRect.IsEmpty() && RectsOverlap(CommandBounds(cmd, s), curClipRect) {
-							let effScale = MaxI64(1, RoundToI64(scale as F64 * s))
-							self.DrawTextOn(var surf, pos.Scale(s), text, color, effScale, curClip)
+						if !curClipRect.IsEmpty() && color.a != 0u8 && scale > 0 && text.Len() > 0 {
+							let p = if s == 1.0 { pos } else { pos.Scale(s) }
+							let effScale = if s == 1.0 {
+								scale
+							} else {
+								MaxI64(1, RoundToI64(scale as F64 * s))
+							}
+							let ext = MeasureText(text, effScale)
+							if BoundsOverlapClip(
+									p.x - 1.0,
+									p.y - 1.0,
+									p.x + ext.x + 1.0,
+									p.y + ext.y + 1.0,
+									curClipRect,
+								) {
+								self.DrawTextOn(var surf, p, text, color, effScale, curClip)
+							}
 						}
 					}
 				}

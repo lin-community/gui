@@ -26,10 +26,10 @@ pub enum SizeSpec {
 /// per-item `SizeSpec`, and fallback `autoSizes`.
 pub fun SolveFlexSizes(available: F64, spacing: F64, specs: List[SizeSpec], autoSizes: List[F64]) -> List[F64] {
 	let n = specs.Len()
-	let out: List[F64] = []
 	if n == 0 {
-		return out
+		return []
 	}
+	let out = List[F64].WithCapacity(n)
 
 	let gaps = if n > 1 {
 		MaxF64(0.0, spacing) * (n - 1) as F64
@@ -328,14 +328,14 @@ def LayoutStack {
 
 	/// Allocates a rectangle for a child widget with `mainSpec` and intrinsic `(autoW, autoH)`.
 	pub fun Allocate(var self, mainSpec: SizeSpec, autoW: F64, autoH: F64) -> Rect {
+		match self.TryReplayAllocate(mainSpec, autoW, autoH) {
+			.Some(rect) => return rect
+			.None => {}
+		}
 		var op = NewLayoutOp(.Allocate)
 		op.spec = mainSpec
 		op.f0 = autoW
 		op.f1 = autoH
-		match self.TryReplay(op) {
-			.Some(rect) => return rect
-			.None => {}
-		}
 		let idx = self.frames.Len() - 1
 		let rect = self.AllocateCore(mainSpec, autoW, autoH)
 		var delta = NewLayoutDelta()
@@ -498,11 +498,11 @@ def LayoutStack {
 	/// Ends the innermost layout container, advances the parent cursor if not pre-allocated,
 	/// and returns the resulting content bounding rectangle.
 	pub fun End(var self) -> Rect {
-		var op = NewLayoutOp(.End)
-		match self.TryReplay(op) {
+		match self.TryReplayEnd() {
 			.Some(rect) => return rect
 			.None => {}
 		}
+		var op = NewLayoutOp(.End)
 		if self.frames.Len() <= 1 {
 			let f = self.frames[0]
 			let r = match f.dir {

@@ -200,9 +200,32 @@ const FNV_PRIME: U64 = 0x100000001b3u64
 pub fun HashWidgetId(seed: U64, label: String) -> U64 {
 	var h = if seed == 0u64 { FNV_OFFSET_BASIS } else { seed }
 	h = (h ^ 0xffu64) * FNV_PRIME
+	let bs = label.Bytes()
+	let n = bs.Len()
 	var i = 0
-	for i < label.Len() {
-		h = (h ^ (label.ByteAt(i) as U64)) * FNV_PRIME
+	for i < n {
+		h = (h ^ (bs[i] as U64)) * FNV_PRIME
+		i += 1
+	}
+	if h == 0u64 { 1u64 } else { h }
+}
+
+/// Zero-allocation equivalent of `HashWidgetId(seed, tag + label)`.
+fun HashWidgetIdTagged(seed: U64, tag: String, label: String) -> U64 {
+	var h = if seed == 0u64 { FNV_OFFSET_BASIS } else { seed }
+	h = (h ^ 0xffu64) * FNV_PRIME
+	let tb = tag.Bytes()
+	let tn = tb.Len()
+	var i = 0
+	for i < tn {
+		h = (h ^ (tb[i] as U64)) * FNV_PRIME
+		i += 1
+	}
+	let lb = label.Bytes()
+	let ln = lb.Len()
+	i = 0
+	for i < ln {
+		h = (h ^ (lb[i] as U64)) * FNV_PRIME
 		i += 1
 	}
 	if h == 0u64 { 1u64 } else { h }
@@ -361,8 +384,25 @@ def UiContext {
 		self.state.measureCache.Measure(text, scale)
 	}
 
-	/// Completes the current frame, updates persistent interaction state, and returns the recorded `DrawList`.
+	/// Completes the current frame, updates persistent interaction state, and copies the recorded
+	/// commands into caller-reusable `dst` without allocating new command storage when capacity suffices.
+	pub fun EndFrameInto(self, var dst: DrawList) {
+		let st = self.state
+		if st.input.mousePressed && !st.anyWidgetPressed {
+			st.focusedId = 0u64
+		}
+		if st.input.mouseReleased {
+			st.activeId = 0u64
+		}
+		st.prevFocusOrder.Clear()
+		if st.focusOrder.Len() > 0 {
+			st.prevFocusOrder.AppendSlice(st.focusOrder.AsSlice())
+		}
+		st.prevMouseDown = st.input.mouseDown
+		dst.CopyFrom(st.drawList)
+	}
 
+	/// Completes the current frame, updates persistent interaction state, and returns the recorded `DrawList`.
 	pub fun EndFrame(self) -> DrawList {
 		let st = self.state
 		if st.input.mousePressed && !st.anyWidgetPressed {
@@ -372,10 +412,8 @@ def UiContext {
 			st.activeId = 0u64
 		}
 		st.prevFocusOrder.Clear()
-		var i = 0
-		for i < st.focusOrder.Len() {
-			st.prevFocusOrder.Push(st.focusOrder[i])
-			i += 1
+		if st.focusOrder.Len() > 0 {
+			st.prevFocusOrder.AppendSlice(st.focusOrder.AsSlice())
 		}
 		st.prevMouseDown = st.input.mouseDown
 		// Return an independent snapshot; the internal draw list is cleared and reused on
@@ -456,15 +494,22 @@ def UiContext {
 	}
 
 	/// Computes a deterministic non-zero widget ID scoped by any active `PushId` scopes.
-
 	pub fun MakeId(self, label: String) -> U64 {
 		HashWidgetId(self.CurrentIdSeed(), label)
 	}
 
-	/// Pushes a string ID scope to disambiguate identically labeled widgets.
+	fun MakeIdTagged(self, tag: String, label: String) -> U64 {
+		HashWidgetIdTagged(self.CurrentIdSeed(), tag, label)
+	}
 
+	/// Pushes a string ID scope to disambiguate identically labeled widgets.
 	pub fun PushId(self, label: String) {
 		let next = self.MakeId(label)
+		self.state.idStack.Push(next)
+	}
+
+	fun PushIdTagged(self, tag: String, label: String) {
+		let next = self.MakeIdTagged(tag, label)
 		self.state.idStack.Push(next)
 	}
 
@@ -502,16 +547,14 @@ def UiContext {
 	}
 
 	/// Returns the persisted scroll offset for a `ScrollArea` widget ID.
-
 	pub fun GetScrollOffset(self, idLabel: String) -> Vec2 {
-		let id = self.MakeId("scroll:" + idLabel)
+		let id = self.MakeIdTagged("scroll:", idLabel)
 		self.state.scrollOffsets.Get(id) ?? Vec2.Zero()
 	}
 
 	/// Explicitly sets the scroll offset for a `ScrollArea` widget ID.
-
 	pub fun SetScrollOffset(self, idLabel: String, offset: Vec2) {
-		let id = self.MakeId("scroll:" + idLabel)
+		let id = self.MakeIdTagged("scroll:", idLabel)
 		self.state.scrollOffsets.Set(id, Vec2.New(MaxF64(0.0, offset.x), MaxF64(0.0, offset.y)))
 	}
 

@@ -16,7 +16,7 @@ def UiContext {
 		let boxH = MaxF64(theme.itemHeight, theme.TextHeight() + 10.0)
 		let rect = st.layout.AllocateRect(availW, boxH)
 
-		let id = self.MakeId("inp:" + idLabel)
+		let id = self.MakeIdTagged("inp:", idLabel)
 		self.RegisterFocusable(id)
 
 		let padX = 6.0
@@ -151,7 +151,7 @@ def UiContext {
 		let barH = MaxF64(theme.itemHeight + 2.0, theme.TextHeight() + 12.0)
 		let barRect = st.layout.AllocateRect(availW, barH)
 
-		let baseId = self.MakeId("tabs:" + idLabel)
+		let baseId = self.MakeIdTagged("tabs:", idLabel)
 		let tabW = barRect.width / count as F64
 
 		var i = 0
@@ -267,7 +267,7 @@ def UiContext {
 		st.drawList.PushClip(bodyOuter)
 		st.layout.BeginVStackIn(bodyInner, theme.spacing, .Stretch)
 		st.activePanels.Push(ActivePanelInfo{ outerRect: outer; pushedClip: true })
-		self.PushId("panel:" + title)
+		self.PushIdTagged("panel:", title)
 	}
 
 	/// Ends the innermost `BeginPanel` container and returns its outer bounding rectangle.
@@ -313,7 +313,7 @@ def UiContext {
 		st.drawList.PushClip(outer)
 		st.layout.BeginVStackIn(inner, theme.spacing, .Stretch)
 		st.activePanels.Push(ActivePanelInfo{ outerRect: outer; pushedClip: true })
-		self.PushId("card:" + title)
+		self.PushIdTagged("card:", title)
 
 		if title.Len() > 0 {
 			let titleRect = st.layout.AllocateRect(inner.width, theme.TextHeight() + 4.0)
@@ -339,7 +339,7 @@ def UiContext {
 	pub fun BeginScrollArea(self, idLabel: String, height: F64) -> Vec2 {
 		let st = self.state
 		let theme = st.theme
-		let id = self.MakeId("scroll:" + idLabel)
+		let id = self.MakeIdTagged("scroll:", idLabel)
 		let w = st.layout.AvailableWidth()
 		let h = if height > 0.0 {
 			height
@@ -374,7 +374,7 @@ def UiContext {
 		let contentViewport = Rect.New(viewport.x + pad, viewport.y + pad, innerW, innerH)
 		st.layout.BeginScroll(contentViewport, offset, theme.spacing, .Stretch)
 		st.activeScrolls.Push(ActiveScrollInfo{ id: id; viewport: viewport; offset: offset })
-		self.PushId("scroll:" + idLabel)
+		self.PushIdTagged("scroll:", idLabel)
 		offset
 	}
 

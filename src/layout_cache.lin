@@ -137,11 +137,10 @@ fun OptSizeSpecListEq(a: ?List[SizeSpec], b: ?List[SizeSpec]) -> Bool {
 }
 
 fun CloneSizeSpecs(specs: List[SizeSpec]) -> List[SizeSpec] {
-	let out: List[SizeSpec] = []
-	var i = 0
-	for i < specs.Len() {
-		out.Push(specs[i])
-		i += 1
+	let n = specs.Len()
+	let out = List[SizeSpec].WithCapacity(n)
+	if n > 0 {
+		out.AppendSlice(specs.AsSlice())
 	}
 	out
 }
@@ -150,31 +149,22 @@ fun LayoutOpInputsEqual(a: LayoutOp, b: LayoutOp) -> Bool {
 	if a.kind != b.kind {
 		return false
 	}
-	if a.f0 != b.f0 || a.f1 != b.f1 || a.f2 != b.f2 || a.f3 != b.f3 {
-		return false
+	match a.kind {
+		.End => true
+		.Allocate => a.f0 == b.f0 && a.f1 == b.f1 && SizeSpecEq(a.spec, b.spec)
+		.Spacer => a.f0 == b.f0
+		.BeginVStack | .BeginHStack => a.f0 == b.f0 && a.align == b.align
+		.BeginHStackSized => a.f0 == b.f0 && a.f1 == b.f1 && a.align == b.align
+		.BeginVStackIn | .BeginHStackIn => a.f0 == b.f0 && a.align == b.align && RectEq(a.rect, b.rect)
+		.BeginPadding => EdgeInsetsEq(a.insets, b.insets)
+		.BeginGrid => a.columns == b.columns && a.f0 == b.f0 && a.f1 == b.f1 && a.f2 == b.f2
+		.BeginFlexHStack | .BeginFlexVStack => {
+			a.f0 == b.f0 && a.f1 == b.f1 && a.align == b.align && OptSizeSpecListEq(a.specs, b.specs)
+		}
+		.BeginScroll => {
+			a.f0 == b.f0 && a.align == b.align && RectEq(a.rect, b.rect) && Vec2Eq(a.offset, b.offset)
+		}
 	}
-	if a.columns != b.columns {
-		return false
-	}
-	if a.align != b.align {
-		return false
-	}
-	if !RectEq(a.rect, b.rect) {
-		return false
-	}
-	if !EdgeInsetsEq(a.insets, b.insets) {
-		return false
-	}
-	if !Vec2Eq(a.offset, b.offset) {
-		return false
-	}
-	if !SizeSpecEq(a.spec, b.spec) {
-		return false
-	}
-	if !OptSizeSpecListEq(a.specs, b.specs) {
-		return false
-	}
-	true
 }
 
 struct LayoutCache {
@@ -306,6 +296,202 @@ def LayoutStack {
 		}
 	}
 
+	fun ApplyReplayDelta(var self, idx: I64) {
+		self.cache.cursor += 1
+		self.cache.hits += 1
+		let delta = self.cache.deltas[idx]
+		if delta.popFrame {
+			if self.frames.Len() > 1 {
+				_ = self.frames.Pop()
+			}
+			if delta.parentIndex >= 0 && delta.parentIndex < self.frames.Len() {
+				if let .Some(after) = delta.parentAfter {
+					self.frames[delta.parentIndex] = after
+				}
+			}
+			return
+		}
+		if delta.pushFrame {
+			if delta.parentIndex >= 0 && delta.parentIndex < self.frames.Len() {
+				if let .Some(after) = delta.parentAfter {
+					self.frames[delta.parentIndex] = after
+				}
+			}
+			if let .Some(pushed) = delta.pushed {
+				self.frames.Push(pushed)
+			}
+			return
+		}
+		if delta.mutateParent && delta.parentIndex >= 0 && delta.parentIndex < self.frames.Len() {
+			if let .Some(after) = delta.parentAfter {
+				self.frames[delta.parentIndex] = after
+			}
+		}
+	}
+
+	fun TryReplayAllocate(var self, mainSpec: SizeSpec, autoW: F64, autoH: F64) -> ?Rect {
+		if !self.cache.replaying {
+			return .None
+		}
+		if self.cache.dirty {
+			self.cache.dirty = false
+			self.BeginRebuild()
+			return .None
+		}
+		let idx = self.cache.cursor
+		if idx >= self.cache.entries.Len() {
+			self.BeginRebuild()
+			return .None
+		}
+		let cached = self.cache.entries[idx]
+		if cached.kind != .Allocate || cached.f0 != autoW || cached.f1 != autoH ||
+				!SizeSpecEq(cached.spec, mainSpec) {
+			self.BeginRebuild()
+			return .None
+		}
+		self.ApplyReplayDelta(idx)
+		.Some(cached.outRect)
+	}
+
+	fun TryReplayEnd(var self) -> ?Rect {
+		if !self.cache.replaying {
+			return .None
+		}
+		if self.cache.dirty {
+			self.cache.dirty = false
+			self.BeginRebuild()
+			return .None
+		}
+		let idx = self.cache.cursor
+		if idx >= self.cache.entries.Len() {
+			self.BeginRebuild()
+			return .None
+		}
+		let cached = self.cache.entries[idx]
+		if cached.kind != .End {
+			self.BeginRebuild()
+			return .None
+		}
+		self.ApplyReplayDelta(idx)
+		.Some(cached.outRect)
+	}
+
+	fun TryReplayBeginStack(var self, kind: LayoutOpKind, spacing: F64, align: Align) -> Bool {
+		if !self.cache.replaying {
+			return false
+		}
+		if self.cache.dirty {
+			self.cache.dirty = false
+			self.BeginRebuild()
+			return false
+		}
+		let idx = self.cache.cursor
+		if idx >= self.cache.entries.Len() {
+			self.BeginRebuild()
+			return false
+		}
+		let cached = self.cache.entries[idx]
+		if cached.kind != kind || cached.f0 != spacing || cached.align != align {
+			self.BeginRebuild()
+			return false
+		}
+		self.ApplyReplayDelta(idx)
+		true
+	}
+
+	fun TryReplayBeginStackIn(var self, kind: LayoutOpKind, bounds: Rect, spacing: F64, align: Align) -> Bool {
+		if !self.cache.replaying {
+			return false
+		}
+		if self.cache.dirty {
+			self.cache.dirty = false
+			self.BeginRebuild()
+			return false
+		}
+		let idx = self.cache.cursor
+		if idx >= self.cache.entries.Len() {
+			self.BeginRebuild()
+			return false
+		}
+		let cached = self.cache.entries[idx]
+		if cached.kind != kind || cached.f0 != spacing || cached.align != align || !RectEq(cached.rect, bounds) {
+			self.BeginRebuild()
+			return false
+		}
+		self.ApplyReplayDelta(idx)
+		true
+	}
+
+	fun TryReplayBeginPadding(var self, insets: EdgeInsets) -> Bool {
+		if !self.cache.replaying {
+			return false
+		}
+		if self.cache.dirty {
+			self.cache.dirty = false
+			self.BeginRebuild()
+			return false
+		}
+		let idx = self.cache.cursor
+		if idx >= self.cache.entries.Len() {
+			self.BeginRebuild()
+			return false
+		}
+		let cached = self.cache.entries[idx]
+		if cached.kind != .BeginPadding || !EdgeInsetsEq(cached.insets, insets) {
+			self.BeginRebuild()
+			return false
+		}
+		self.ApplyReplayDelta(idx)
+		true
+	}
+
+	fun TryReplayBeginGrid(var self, columns: I64, colSpacing: F64, rowSpacing: F64, rowHeight: F64) -> Bool {
+		if !self.cache.replaying {
+			return false
+		}
+		if self.cache.dirty {
+			self.cache.dirty = false
+			self.BeginRebuild()
+			return false
+		}
+		let idx = self.cache.cursor
+		if idx >= self.cache.entries.Len() {
+			self.BeginRebuild()
+			return false
+		}
+		let cached = self.cache.entries[idx]
+		if cached.kind != .BeginGrid || cached.columns != columns || cached.f0 != colSpacing ||
+				cached.f1 != rowSpacing || cached.f2 != rowHeight {
+			self.BeginRebuild()
+			return false
+		}
+		self.ApplyReplayDelta(idx)
+		true
+	}
+
+	fun TryReplaySpacer(var self, size: F64) -> Bool {
+		if !self.cache.replaying {
+			return false
+		}
+		if self.cache.dirty {
+			self.cache.dirty = false
+			self.BeginRebuild()
+			return false
+		}
+		let idx = self.cache.cursor
+		if idx >= self.cache.entries.Len() {
+			self.BeginRebuild()
+			return false
+		}
+		let cached = self.cache.entries[idx]
+		if cached.kind != .Spacer || cached.f0 != size {
+			self.BeginRebuild()
+			return false
+		}
+		self.ApplyReplayDelta(idx)
+		true
+	}
+
 	fun TryReplay(var self, op: LayoutOp) -> ?Rect {
 		if !self.cache.replaying {
 			return .None
@@ -325,36 +511,7 @@ def LayoutStack {
 			self.BeginRebuild()
 			return .None
 		}
-		self.cache.cursor += 1
-		self.cache.hits += 1
-		let delta = self.cache.deltas[idx]
-		if delta.popFrame {
-			if self.frames.Len() > 1 {
-				_ = self.frames.Pop()
-			}
-			if delta.parentIndex >= 0 && delta.parentIndex < self.frames.Len() {
-				if let .Some(after) = delta.parentAfter {
-					self.frames[delta.parentIndex] = after
-				}
-			}
-			return .Some(cached.outRect)
-		}
-		if delta.pushFrame {
-			if delta.parentIndex >= 0 && delta.parentIndex < self.frames.Len() {
-				if let .Some(after) = delta.parentAfter {
-					self.frames[delta.parentIndex] = after
-				}
-			}
-			if let .Some(pushed) = delta.pushed {
-				self.frames.Push(pushed)
-			}
-			return .Some(cached.outRect)
-		}
-		if delta.mutateParent && delta.parentIndex >= 0 && delta.parentIndex < self.frames.Len() {
-			if let .Some(after) = delta.parentAfter {
-				self.frames[delta.parentIndex] = after
-			}
-		}
+		self.ApplyReplayDelta(idx)
 		.Some(cached.outRect)
 	}
 

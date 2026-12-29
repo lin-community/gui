@@ -4,13 +4,12 @@
 def LayoutStack {
 	/// Pushes a vertical stack (`VStack`) inside the current container's remaining space (or next slot).
 	pub fun BeginVStack(var self, spacing: F64, align: Align) {
+		if self.TryReplayBeginStack(.BeginVStack, spacing, align) {
+			return
+		}
 		var op = NewLayoutOp(.BeginVStack)
 		op.f0 = spacing
 		op.align = align
-		match self.TryReplay(op) {
-			.Some(_) => return
-			.None => {}
-		}
 		let parentIdx = self.frames.Len() - 1
 		let clip = self.CurrentClip()
 		if self.ParentUsesPreallocatedSlots() {
@@ -28,14 +27,13 @@ def LayoutStack {
 
 	/// Pushes a vertical stack (`VStack`) occupying an explicit `bounds` rectangle.
 	pub fun BeginVStackIn(var self, bounds: Rect, spacing: F64, align: Align) {
+		if self.TryReplayBeginStackIn(.BeginVStackIn, bounds, spacing, align) {
+			return
+		}
 		var op = NewLayoutOp(.BeginVStackIn)
 		op.rect = bounds
 		op.f0 = spacing
 		op.align = align
-		match self.TryReplay(op) {
-			.Some(_) => return
-			.None => {}
-		}
 		let parentIdx = self.frames.Len() - 1
 		let clip = self.CurrentClip()
 		var f = MakeFrame(.Stack, .Vertical, align, bounds, clip, spacing)
@@ -46,13 +44,12 @@ def LayoutStack {
 
 	/// Pushes a horizontal stack (`HStack`) inside the current container's remaining space (or next slot).
 	pub fun BeginHStack(var self, spacing: F64, align: Align) {
+		if self.TryReplayBeginStack(.BeginHStack, spacing, align) {
+			return
+		}
 		var op = NewLayoutOp(.BeginHStack)
 		op.f0 = spacing
 		op.align = align
-		match self.TryReplay(op) {
-			.Some(_) => return
-			.None => {}
-		}
 		let parentIdx = self.frames.Len() - 1
 		let clip = self.CurrentClip()
 		if self.ParentUsesPreallocatedSlots() {
@@ -95,14 +92,13 @@ def LayoutStack {
 
 	/// Pushes a horizontal stack (`HStack`) occupying an explicit `bounds` rectangle.
 	pub fun BeginHStackIn(var self, bounds: Rect, spacing: F64, align: Align) {
+		if self.TryReplayBeginStackIn(.BeginHStackIn, bounds, spacing, align) {
+			return
+		}
 		var op = NewLayoutOp(.BeginHStackIn)
 		op.rect = bounds
 		op.f0 = spacing
 		op.align = align
-		match self.TryReplay(op) {
-			.Some(_) => return
-			.None => {}
-		}
 		let parentIdx = self.frames.Len() - 1
 		let clip = self.CurrentClip()
 		var f = MakeFrame(.Stack, .Horizontal, align, bounds, clip, spacing)
@@ -113,12 +109,11 @@ def LayoutStack {
 
 	/// Pushes a padding container that insets the remaining bounds by `insets`.
 	pub fun BeginPadding(var self, insets: EdgeInsets) {
+		if self.TryReplayBeginPadding(insets) {
+			return
+		}
 		var op = NewLayoutOp(.BeginPadding)
 		op.insets = insets
-		match self.TryReplay(op) {
-			.Some(_) => return
-			.None => {}
-		}
 		let parentIdx = self.frames.Len() - 1
 		let clip = self.CurrentClip()
 		let parentSpacing = if parentIdx >= 0 {
@@ -148,15 +143,14 @@ def LayoutStack {
 
 	/// Pushes a multi-column grid container (`columns >= 1`).
 	pub fun BeginGrid(var self, columns: I64, colSpacing: F64, rowSpacing: F64, rowHeight: F64) {
+		if self.TryReplayBeginGrid(columns, colSpacing, rowSpacing, rowHeight) {
+			return
+		}
 		var op = NewLayoutOp(.BeginGrid)
 		op.columns = columns
 		op.f0 = colSpacing
 		op.f1 = rowSpacing
 		op.f2 = rowHeight
-		match self.TryReplay(op) {
-			.Some(_) => return
-			.None => {}
-		}
 		let parentIdx = self.frames.Len() - 1
 		let clip = self.CurrentClip()
 		let cols = MaxI64(1, columns)
@@ -259,12 +253,11 @@ def LayoutStack {
 
 	/// Advances the current container's cursor along its main axis by `size`.
 	pub fun Spacer(var self, size: F64) {
+		if self.TryReplaySpacer(size) {
+			return
+		}
 		var op = NewLayoutOp(.Spacer)
 		op.f0 = size
-		match self.TryReplay(op) {
-			.Some(_) => return
-			.None => {}
-		}
 		let idx = self.frames.Len() - 1
 		if idx >= 0 {
 			let s = MaxF64(0.0, size)

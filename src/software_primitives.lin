@@ -235,22 +235,55 @@ def SoftwareSurface {
 		}
 	}
 
-	fun DrawCharOn(
+	fun DrawCharPackedOn(
 		self,
 		var surf: draw2d.SurfaceRgba,
 		x: I64,
 		y: I64,
 		ch: U8,
-		color: Color,
+		packed: U32,
+		opaque: Bool,
 		scale: I64,
 		clip: IntClip,
 	) {
-		if scale <= 0 || color.a == 0u8 || clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+		let charW = 5 * scale
+		let charH = 7 * scale
+		if x + charW <= clip.x0 || x >= clip.x1 || y + charH <= clip.y0 || y >= clip.y1 {
 			return
 		}
 		let g = Font5x7Glyph(ch)
-		let packed = color.ToU32()
-		let opaque = color.a == 255u8
+		if g == 0u64 {
+			return
+		}
+		// Fast path: opaque 1x glyph fully inside clip writes directly into `self.pixels`.
+		if scale == 1 && opaque && x >= clip.x0 && x + 5 <= clip.x1 && y >= clip.y0 && y + 7 <= clip.y1 {
+			let stride = self.width
+			let px = self.pixels
+			var row = 0
+			for row < 7 {
+				let rowBits = (g >> (((6 - row) * 8) as U64)) & 0x1fu64
+				if rowBits != 0u64 {
+					let rowBase = (y + row) * stride + x
+					if (rowBits & 16u64) != 0u64 {
+						px[rowBase] = packed
+					}
+					if (rowBits & 8u64) != 0u64 {
+						px[rowBase + 1] = packed
+					}
+					if (rowBits & 4u64) != 0u64 {
+						px[rowBase + 2] = packed
+					}
+					if (rowBits & 2u64) != 0u64 {
+						px[rowBase + 3] = packed
+					}
+					if (rowBits & 1u64) != 0u64 {
+						px[rowBase + 4] = packed
+					}
+				}
+				row += 1
+			}
+			return
+		}
 		var row = 0
 		for row < 7 {
 			let rowBits = (g >> (((6 - row) * 8) as U64)) & 0x1fu64
@@ -279,6 +312,22 @@ def SoftwareSurface {
 			}
 			row += 1
 		}
+	}
+
+	fun DrawCharOn(
+		self,
+		var surf: draw2d.SurfaceRgba,
+		x: I64,
+		y: I64,
+		ch: U8,
+		color: Color,
+		scale: I64,
+		clip: IntClip,
+	) {
+		if scale <= 0 || color.a == 0u8 || clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+			return
+		}
+		self.DrawCharPackedOn(var surf, x, y, ch, color.ToU32(), color.a == 255u8, scale, clip)
 	}
 
 	/// Draws single- or multi-line ASCII text using the built-in 5x7 bitmap font.
@@ -316,19 +365,23 @@ def SoftwareSurface {
 		if scale <= 0 || text.Len() == 0 || color.a == 0u8 || clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
 			return
 		}
+		let packed = color.ToU32()
+		let opaque = color.a == 255u8
 		let startX = RoundToI64(pos.x)
 		var curX = startX
 		var curY = RoundToI64(pos.y)
 		let advX = FONT_5X7_ADVANCE_X * scale
 		let advY = FONT_5X7_ADVANCE_Y * scale
+		let bs = text.Bytes()
+		let n = bs.Len()
 		var i = 0
-		for i < text.Len() {
-			let b = text.ByteAt(i)
+		for i < n {
+			let b = bs[i]
 			if b == b'\n' {
 				curX = startX
 				curY += advY
 			} else if b != b'\r' {
-				self.DrawCharOn(var surf, curX, curY, b, color, scale, clip)
+				self.DrawCharPackedOn(var surf, curX, curY, b, packed, opaque, scale, clip)
 				curX += advX
 			}
 			i += 1

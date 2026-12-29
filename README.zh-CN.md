@@ -40,11 +40,11 @@
 
 ## 安装
 
-需要 Lin `>= 0.22.0`。
+需要 Lin `>= 0.21.0`。
 
 ```toml
 [dependencies]
-"lin-community/gui" = "0.2.2"
+"lin-community/gui" = "0.2.3"
 ```
 
 ```bash
@@ -105,19 +105,22 @@ pub fun Main() -> I64 {
 lin bench . --samples 5 --time 200ms
 ```
 
-空闲串行实测基线（`lin 0.21.3`，`aarch64-macos`，`samples=5`，`warmup=50ms`，`time=200ms`）：
+实测环境：Apple Silicon（`aarch64-macos`），[Lin](https://github.com/linlang-dev/lin) `0.22.0-rc.1`（`lin bench . --opt speed --samples 5 --time 200ms`）：
 
-| Benchmark | 优化前（`0.2.0`） | 优化后（`0.2.1`） | 吞吐量 / 说明 | B/op | allocs/op |
-| :--- | ---: | ---: | :--- | ---: | ---: |
-| `BenchGuiSurfaceNew800x600` | — | 119.1 us | 15.02 GB/s | 1.8 MB | 3 |
-| `BenchGuiClear800x600` | — | 31.9 us | 56.10 GB/s | 0 B | 0 |
-| `BenchGuiRenderFull800x600` | — | 932.6 us | 1.92 GB/s | 0 B | 0 |
-| `BenchGuiRenderDirtyPatch800x600` | — | 29.7 us | 615.9 MB/s（较全量快 **31.4×**） | 0 B | 0 |
-| `BenchGuiLayoutReplayCached` | 19.1 us | 17.4 us | — | 0 B | 0 |
-| `BenchGuiLayoutReplayUncached` | 28.0 us | 24.8 us | — | 485 B | 10 |
-| `BenchGuiFrameBuild` | 51.3 us | 46.9 us | — | 8.7 KB | 53 |
-| `BenchGuiFrameBuildUncached` | 51.2 us | 46.4 us | — | 8.8 KB | 55 |
-| `BenchGuiSoftwareRaster` | 327.5 us | 132.9 us | 2.15 GB/s（较 `0.2.0` 894.6 MB/s 快 **2.46×**） | 0 B | 0 |
+| Benchmark | `0.2.2` 中位数 | `0.2.3` 中位数 | 加速比 | `0.2.3` 吞吐量 / 说明 | B/op | allocs/op |
+| :--- | ---: | ---: | ---: | :--- | ---: | ---: |
+| `BenchGuiSurfaceNew800x600` | 226.7 us | 131.5 us | 1.72× | 13.60 GB/s | 1.8 MB | 3 |
+| `BenchGuiClear800x600` | 28.1 us | 27.8 us | 1.01× | 64.31 GB/s | 0 B | 0 |
+| `BenchGuiRenderFull800x600` | 930.9 us | 895.2 us | 1.04× | 2.00 GB/s | 0 B | 0 |
+| `BenchGuiRenderDirtyPatch800x600` | 20.9 us | 15.5 us | 1.35× | 1.16 GB/s（较全量快 **57.8×**） | 0 B | 0 |
+| `BenchGuiLayoutReplayCached` | 3.9 us | 2.6 us | 1.50× | — | 0 B | 0 |
+| `BenchGuiLayoutReplayUncached` | 7.6 us | 7.3 us | 1.04× | — | 462 B | 10 |
+| `BenchGuiFrameBuild` | 8.6 us | 6.2 us | 1.39× | `43 → 6` allocs（减少 **7.2×**） | 2.8 KB | 6 |
+| `BenchGuiFrameBuildInto` | — | 5.7 us | 1.51× | `EndFrameInto` 复用 `DrawList` | 75 B | 3 |
+| `BenchGuiFrameBuildUncached` | 10.3 us | 8.0 us | 1.29× | `45 → 8` allocs（减少 **5.6×**） | 2.9 KB | 8 |
+| `BenchGuiSoftwareRaster` | 139.1 us | 132.9 us | 1.05× | 2.15 GB/s | 0 B | 0 |
+
+`0.2.3` 新增 `TextMeasureCache` 零键分配 `scale1`/`scale2` 快速路径、零分配带前缀控件 ID 哈希（`HashWidgetIdTagged`）、栈缓冲 `FormatDecimal1` 与 `.rodata` `ProgressBar` 百分比标签、单次分配 `DrawList.Clone`/`Commands` 与 `UiContext.EndFrameInto(var dst: DrawList)`、特化零结构体 `LayoutStack` 缓存重放、快速脏矩形 AABB 剔除及未裁剪 1× 字形直接写入（零新增 `unsafe`，既有 14 处 `draw2d.SurfaceRgba.FromRaw`/`SetLen` 保持全量 `// SAFETY:` 注解）。
 
 ## Known Limitations
 

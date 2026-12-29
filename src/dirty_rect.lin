@@ -129,7 +129,13 @@ fun IntClipArea(c: IntClip) -> I64 {
 
 /// Returns `true` if `a` and `b` have overlapping non-empty area.
 fun RectsOverlap(a: Rect, b: Rect) -> Bool {
-	!a.Intersect(b).IsEmpty()
+	a.width > 0.0 && a.height > 0.0 && b.width > 0.0 && b.height > 0.0 && a.x < b.x + b.width &&
+		a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+}
+
+/// Fast scalar AABB overlap check between `(ax0, ay0, ax1, ay1)` and `clip` without constructing `Rect`.
+fun BoundsOverlapClip(ax0: F64, ay0: F64, ax1: F64, ay1: F64, clip: Rect) -> Bool {
+	ax1 > ax0 && ay1 > ay0 && ax0 < clip.x + clip.width && ax1 > clip.x && ay0 < clip.y + clip.height && ay1 > clip.y
 }
 
 /// Returns a conservative physical-pixel bounding box for `cmd` scaled by `dpiScale`.

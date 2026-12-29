@@ -1218,6 +1218,91 @@ fun BenchGuiFrameBuild(b: ^testing.Bench) {
 }
 
 @Bench
+fun BenchGuiFrameBuildInto(b: ^testing.Bench) {
+	let ui = UiContext.New(320.0, 240.0)
+	let dst = box DrawList.New()
+	ui.BeginFrame(GuiInput.New().WithMousePos(40.0, 80.0))
+	ui.FillBackground()
+	ui.BeginPadding(EdgeInsets.All(8.0))
+	_ = ui.Panel("Bench Panel", 200.0) { =>
+		_ = ui.Heading("Benchmark")
+		_ = ui.ProgressBar(0.5)
+		_ = ui.Checkbox("Option A", true)
+		_ = ui.Checkbox("Option B", false)
+		_ = ui.Slider("Volume", 0.4, 0.0, 1.0)
+		_ = ui.TextInput("name", "Lin GUI", "Type...")
+		_ = ui.Button("Apply")
+		_ = ui.PrimaryButton("Save")
+	}
+	_ = ui.EndLayout()
+	ui.EndFrameInto(var *dst)
+	b.Iter { =>
+		ui.BeginFrame(GuiInput.New().WithMousePos(40.0, 80.0))
+		ui.FillBackground()
+		ui.BeginPadding(EdgeInsets.All(8.0))
+		_ = ui.Panel("Bench Panel", 200.0) { =>
+			_ = ui.Heading("Benchmark")
+			_ = ui.ProgressBar(0.5)
+			_ = ui.Checkbox("Option A", true)
+			_ = ui.Checkbox("Option B", false)
+			_ = ui.Slider("Volume", 0.4, 0.0, 1.0)
+			_ = ui.TextInput("name", "Lin GUI", "Type...")
+			_ = ui.Button("Apply")
+			_ = ui.PrimaryButton("Save")
+		}
+		_ = ui.EndLayout()
+		ui.EndFrameInto(var *dst)
+		b.Keep((*dst).Len())
+	}
+}
+
+@Test
+fun TestEndFrameIntoAndHashTaggedParity(t: ^testing.Test) {
+	// HashWidgetIdTagged must match HashWidgetId(seed, tag + label) bit-for-bit.
+	let seed = HashWidgetId(0u64, "root")
+	t.Equal(HashWidgetIdTagged(seed, "btn:", "Apply"), HashWidgetId(seed, "btn:Apply"))
+	t.Equal(HashWidgetIdTagged(0u64, "panel:", "Main"), HashWidgetId(0u64, "panel:Main"))
+	t.Equal(HashWidgetIdTagged(seed, "scroll:", ""), HashWidgetId(seed, "scroll:"))
+
+	// EndFrameInto must produce the exact same command count & rendered pixels as EndFrame.
+	let ui1 = UiContext.New(320.0, 240.0)
+	let dl1 = BuildBenchmarkUiScene(ui1)
+
+	let ui2 = UiContext.New(320.0, 240.0)
+	var dst = DrawList.New()
+	dst.FillRect(Rect.New(0.0, 0.0, 10.0, 10.0), Color.Red())
+	ui2.BeginFrame(GuiInput.New().WithMousePos(40.0, 80.0))
+	ui2.FillBackground()
+	ui2.BeginPadding(EdgeInsets.All(8.0))
+	_ = ui2.Panel("Bench Panel", 200.0) { =>
+		_ = ui2.Heading("Benchmark")
+		_ = ui2.ProgressBar(0.5)
+		_ = ui2.Checkbox("Option A", true)
+		_ = ui2.Checkbox("Option B", false)
+		_ = ui2.Slider("Volume", 0.4, 0.0, 1.0)
+		_ = ui2.TextInput("name", "Lin GUI", "Type...")
+		_ = ui2.Button("Apply")
+		_ = ui2.PrimaryButton("Save")
+	}
+	_ = ui2.EndLayout()
+	ui2.EndFrameInto(var dst)
+	t.Equal(dst.Len(), dl1.Len())
+
+	var s1 = SoftwareSurface.NewFilled(320, 240, Theme.Dark().background)
+	var s2 = SoftwareSurface.NewFilled(320, 240, Theme.Dark().background)
+	s1.Render(dl1)
+	s2.Render(dst)
+	let p1 = s1.ToPpmP6()
+	let p2 = s2.ToPpmP6()
+	t.Equal(p1.Len(), p2.Len())
+	var pi = 0
+	for pi < p1.Len() {
+		t.Equal(p1[pi], p2[pi])
+		pi += 1
+	}
+}
+
+@Bench
 fun BenchGuiFrameBuildUncached(b: ^testing.Bench) {
 	let ui = UiContext.New(320.0, 240.0)
 	_ = BuildBenchmarkUiScene(ui)
