@@ -4,7 +4,7 @@ Pure-Lin, renderer-agnostic immediate-mode cross-platform GUI library for the [L
 
 100% `[pure]` — zero FFI and zero GPU requirements. The only dependency is the pure-Lin `lin-community/draw2d` (`>=0.2.2`) package, which provides SIMD `ClearAll`/`FillRect`/`BlendRect`, SDF anti-aliased primitives (`FillRoundedRectAA`, `DrawLineAA`), the shared 5x7 bitmap font, RGBA color/alpha-blend helpers, and Netpbm PPM exporters. Works identically across native, `wasm32-wasi`, and `js` targets. Forward recorded `DrawList` commands to OpenGL, Vulkan, SDL3, Raylib, or HTML5 Canvas2D, or rasterize directly into RGBA pixels using the built-in `SoftwareSurface`.
 
-English | [中文](README.zh-CN.md)
+English | [简体中文](README.zh-CN.md)
 
 ## Features
 
@@ -29,6 +29,10 @@ English | [中文](README.zh-CN.md)
   - `GuiInput` (pointer, press/release transitions, scroll wheel, keyboard events, text input).
   - `UiContext` (`BeginFrame`/`EndFrame`, FNV-1a scoped widget IDs, hover/active/focus tracking, `Tab`/`Shift+Tab` focus cycling).
   - Widgets: `Label`, `MutedLabel`, `Heading`, `Separator`, `Button`, `PrimaryButton`, `Checkbox`, `RadioButton`, `Slider`, `ProgressBar`, `TextInput`, `Tabs`, `Panel`, `Card`, `ScrollArea`.
+- **GPU Backend Tessellation DIP (`src/gpu_backend.lin`)**:
+  - `GpuRenderBackend` trait, `GpuVertex`, `GpuDrawBatch`, `GpuDrawData`, and bounded `TessellateDrawList(list, viewportW, viewportH)` (`MAX_GPU_VERTICES = 65536`, `MAX_GPU_INDICES = 262144`, `MAX_GPU_BATCHES = 1024`, `MAX_CORNER_SEGMENTS = 8`), plus `MockGpuRenderBackend`.
+- **Platform Hosts & Accessibility (`src/platform_a11y.lin`)**:
+  - `WindowHost` (`MockWindowHost` with resize/DPI/focus/title/close state), `ClipboardHost` (`MockClipboardHost`, `MAX_CLIPBOARD_BYTES = 1048576`), UTF-8-safe `ImeInputState` (`MAX_IME_PREEDIT_BYTES = 1024`, `Start`/`SetPreedit`/`MoveCaretLeft`/`MoveCaretRight`/`Commit`/`Cancel`/`ComposeText`), and `AccessibilityTree` (`A11yRole`, `A11yNode`, `MAX_A11Y_NODES = 4096`, `SetFocus`/`FocusNext`/`FocusPrev`/hit-testing).
 
 ## Dependencies
 
@@ -40,9 +44,11 @@ English | [中文](README.zh-CN.md)
 
 ## Installation
 
+Requires Lin `>= 0.22.0`.
+
 ```toml
 [dependencies]
-"lin-community/gui" = ">=0.2.1"
+"lin-community/gui" = "0.2.2"
 ```
 
 ```bash

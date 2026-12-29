@@ -4,7 +4,7 @@
 
 100% `[pure]` —— 零 FFI、零 GPU 依赖。唯一依赖为纯 Lin 的 `lin-community/draw2d`（`>=0.2.2`），复用其 SIMD `ClearAll`/`FillRect`/`BlendRect`、SDF 抗锯齿图元（`FillRoundedRectAA` / `DrawLineAA`）、共享 5x7 位图字模表、RGBA 色彩打包与 Porter-Duff Alpha 混合以及 Netpbm PPM 导出器。在 native、`wasm32-wasi` 与 `js` 目标上行为一致；既可将录制的 `DrawList` 转发至 OpenGL、Vulkan、SDL3、Raylib 或 HTML5 Canvas2D，也可通过内置 `SoftwareSurface` 直接光栅化为 RGBA 像素。
 
-[English](README.md) | 中文
+[English](README.md) | 简体中文
 
 ## 功能特性
 
@@ -27,6 +27,10 @@
 - **即时模式上下文与完整控件集（`src/context.lin`、`src/widgets.lin`、`src/widgets_containers.lin`）**：
   - `GuiInput`（指针、按下/抬起边沿、滚轮、键盘事件、文本输入）与 `UiContext`（`BeginFrame`/`EndFrame`、FNV-1a 作用域 ID、`Tab`/`Shift+Tab` 焦点循环）。
   - 控件：`Label`、`MutedLabel`、`Heading`、`Separator`、`Button`、`PrimaryButton`、`Checkbox`、`RadioButton`、`Slider`、`ProgressBar`、`TextInput`、`Tabs`、`Panel`、`Card`、`ScrollArea`。
+- **GPU 后端三角化 DIP 抽象（`src/gpu_backend.lin`）**：
+  - 定义 `GpuRenderBackend` trait、`GpuVertex`、`GpuDrawBatch`、`GpuDrawData` 与有界 `TessellateDrawList(list, viewportW, viewportH)`（`MAX_GPU_VERTICES = 65536`、`MAX_GPU_INDICES = 262144`、`MAX_GPU_BATCHES = 1024`、`MAX_CORNER_SEGMENTS = 8`），并提供 `MockGpuRenderBackend`。
+- **平台宿主与无障碍树（`src/platform_a11y.lin`）**：
+  - `WindowHost`（`MockWindowHost` 窗口尺寸/DPI/焦点/关闭状态）、`ClipboardHost`（`MockClipboardHost`，`MAX_CLIPBOARD_BYTES = 1048576`）、UTF-8 安全 `ImeInputState`（`MAX_IME_PREEDIT_BYTES = 1024`、`Start`/`SetPreedit`/`MoveCaretLeft`/`MoveCaretRight`/`Commit`/`Cancel`/`ComposeText`）与 `AccessibilityTree`（`A11yRole`、`A11yNode`，`MAX_A11Y_NODES = 4096`，支持 `SetFocus`/`FocusNext`/`FocusPrev` 与命中测试）。
 
 ## 依赖
 
@@ -36,9 +40,11 @@
 
 ## 安装
 
+需要 Lin `>= 0.22.0`。
+
 ```toml
 [dependencies]
-"lin-community/gui" = ">=0.2.1"
+"lin-community/gui" = "0.2.2"
 ```
 
 ```bash
