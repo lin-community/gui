@@ -1,14 +1,26 @@
 # gui
 
-Pure-Lin, renderer-agnostic immediate-mode cross-platform GUI library for the [Lin](https://github.com/linlang-dev/lin) programming language.
+Pure-Lin GPUI-paradigm direct UI core engine and immediate-mode cross-platform GUI library for the [Lin](https://github.com/linlang-dev/lin) programming language.
 
-100% `[pure]` — zero FFI and zero GPU requirements. The only dependency is the pure-Lin `lin-community/draw2d` (`>=0.2.2`) package, which provides SIMD `ClearAll`/`FillRect`/`BlendRect`, SDF anti-aliased primitives (`FillRoundedRectAA`, `DrawLineAA`), the shared 5x7 bitmap font, RGBA color/alpha-blend helpers, and Netpbm PPM exporters. Works identically across native, `wasm32-wasi`, and `js` targets. Forward recorded `DrawList` commands to OpenGL, Vulkan, SDL3, Raylib, or HTML5 Canvas2D, or rasterize directly into RGBA pixels using the built-in `SoftwareSurface`.
+100% `[pure]` — zero FFI and zero GPU requirements. Built on pure-Lin `lin-community/draw2d` (`>=0.2.2`), `lin-community/font` (`>=0.1.8`), and `lin-community/text` (`>=0.1.4`). Works identically across native and `wasm32-wasi` targets (0 warnings). Supports both the GPUI-paradigm declarative `Div` / `Scene` / `GpuiWindow` / `UniformList` engine with macOS Native Crisp theming and backwards-compatible immediate-mode `UiContext` widgets.
 
 English | [简体中文](README.zh-CN.md)
 
 ## Features
 
-- **Geometry & Theme (`src/geometry.lin`, `src/theme.lin`)**:
+- **macOS Native Crisp Theme System (`src/macos_theme.lin`, `src/theme.lin`)**:
+  - 42-token `DesignTheme` defaulting to `DesignTheme.MacOsLight()` (`#F5F5F7` sidebar, `#FFFFFF` canvas, `#007AFF` accent, soft layered `ShadowSpec`, `CornerRadii`, `SpacingScale`, `TypographyScale`), plus `MacOsDark()` (Graphite `#1E1E1E`), `AcornForest(dark)`, `LinCyan(dark)`, `EveronObsidian()`, `WithAccent(c)`, and additive `Theme.MacOsLight()` / `Theme.MacOsDark()`.
+- **GPUI 6-Primitive `Scene` + Dual Backend (`src/scene.lin`, `src/scene_style.lin`, `src/scene_render.lin`, `src/scene_render_prims.lin`, `src/scene_gpu.lin`)**:
+  - 6 primitives (`SceneQuad`, `SceneShadow`, `SceneUnderline`, `SceneMonochromeSprite`, `ScenePolychromeSprite`, `ScenePath`) with `Corners`, `Edges`, `LinearGradient`, scissor clip stack, z-layering (`PushLayer`/`PopLayer`), and `MAX_SCENE_PRIMITIVES = 131_072`.
+  - Pure-Lin analytical SDF `SceneSoftwareRenderer` (`RenderScene`, `RenderSceneDirty` with pixel-exact dirty-rect culling) supporting per-corner SDF AA, analytical Gaussian box shadows, wavy underlines, monochrome/polychrome sprites, and anti-aliased paths.
+  - `SceneGpuEncoder` packing compact `GpuQuadInstance`, `GpuShadowInstance`, `GpuSpriteInstance`, and scissor `GpuSceneBatch` buffers plus valid instanced `QUAD_SHADOW_WGSL` and `SPRITE_ATLAS_WGSL` shaders.
+- **TrueType + CJK Glyph Atlas Bridge (`src/text_atlas.lin`, `src/text_atlas_native.lin`, `src/text_atlas_wasm.lin`)**:
+  - `TextSystem` wrapping `font.Font` + Skyline `text.GlyphAtlas` (threaded) and lock-free pure-Lin TrueType atlas (`wasm32-wasi`) with ASCII + CJK wrapping/alignment/ellipsis truncation and zero-asset 5x7 fallback.
+- **GPUI Hybrid Architecture (`src/gpui_core.lin`, `src/gpui_focus.lin`, `src/gpui_div.lin`, `src/gpui_layout.lin`, `src/gpui_list.lin`)**:
+  - `EntityStore` (generational `EntityId`, `MarkDirty`/`ConsumeDirty`, `ObserverId`), `GpuiWindow` (`BeginFrame` -> `Layout` -> `Prepaint` -> `Paint` -> `Scene`), `FocusTree` + `Keymap` (two-phase Capture -> Bubble dispatch with `StopPropagation` and Tab/Shift-Tab).
+  - Declarative Tailwind/GPUI-style `Div` fluent builder + 3-phase `LayoutTree` (`RequestLayout` Flexbox -> `Prepaint` hitboxes/hover/active/`OnClick` -> `Paint`).
+  - `UniformListState` + `UniformList` O(visible) virtualized list engine (**100,000 rows in ~3.1 us/frame**).
+- **Geometry & Legacy Immediate-Mode Theme (`src/geometry.lin`, `src/theme.lin`)**:
   - `Vec2`, `Rect` (`Intersect`, `Inset`, `Expand`, `Translate`, `Contains`), `EdgeInsets`.
   - `Color` (RGBA8, `0xRRGGBBAA` packing, Porter-Duff straight-alpha blending, `Lerp`, CSS `#RGB`/`#RGBA`/`#RRGGBB`/`#RRGGBBAA` hex parsing).
   - `Theme.Dark()` & `Theme.Light()` presets with customizable accent, spacing, padding, corner radius, font scale, and allocation-free `ThemeRole` lookups.
@@ -39,16 +51,18 @@ English | [简体中文](README.zh-CN.md)
 | Package | Version | Pure | Reused for |
 | :--- | :--- | :--- | :--- |
 | `lin-community/draw2d` | `>=0.2.2` | yes | SIMD `ClearAll`/`FillRect`/SWAR `BlendRect`, SDF anti-aliased rounded rects & lines (`*AA`), 5x7 font glyph table/lookup, RGBA pack/unpack and Porter-Duff alpha blend, Netpbm P3/P6 PPM exporters |
+| `lin-community/font` | `>=0.1.8` | yes | TrueType (`glyf`/`loca`/`cmap`) parsing and anti-aliased glyph rasterization |
+| `lin-community/text` | `>=0.1.4` | yes | Unicode/CJK text layout, line wrapping, alignment, and Skyline `GlyphAtlas` caching |
 
-`gui` keeps its own public API, theme/layout semantics, `DrawList` command stream, and floating-point `SoftwareSurface` rasterizer; shared helpers are wrapped transparently.
+`gui` keeps its own public API, theme/layout semantics, `DrawList` command stream, GPUI `Scene`/`Div`/`UniformList` engine, and floating-point `SoftwareSurface` rasterizer; shared helpers are wrapped transparently.
 
 ## Installation
 
-Requires Lin `>= 0.21.0`.
+Requires Lin `>= 0.22.0-rc.1`.
 
 ```toml
 [dependencies]
-"lin-community/gui" = "0.2.3"
+"lin-community/gui" = "0.3.0"
 ```
 
 ```bash

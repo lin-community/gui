@@ -1,0 +1,443 @@
+//! GPUI retained entity store (`EntityId`, `EntityStore`, `ObserverId`, `ActionId`) and
+//! `GpuiWindow` frame lifecycle (`BeginFrame` -> `Layout` -> `Prepaint` -> `Paint` -> `Scene`).
+
+/// Generational handle identifying a retained entity in `EntityStore`.
+pub struct EntityId {
+	pub index: I64
+	pub generation: U64
+}
+
+def EntityId {
+	pub fun Null() -> EntityId {
+		EntityId{ index: -1; generation: 0u64 }
+	}
+
+	pub fun IsValid(self) -> Bool {
+		self.index >= 0 && self.generation > 0u64
+	}
+}
+
+def EntityId: Eq {
+	pub fun Eq(self, other: EntityId) -> Bool {
+		self.index == other.index && self.generation == other.generation
+	}
+}
+
+def EntityId: Hash {
+	pub fun Hash(self) -> U64 {
+		self.index as U64 * 0x9E3779B97F4A7C15u64 ^ self.generation
+	}
+}
+
+/// Unique handle identifying an observer subscription attached to an entity.
+pub struct ObserverId {
+	pub id: U64
+}
+
+def ObserverId: Eq {
+	pub fun Eq(self, other: ObserverId) -> Bool {
+		self.id == other.id
+	}
+}
+
+/// Deterministic action identifier used by `Keymap` and `FocusTree.DispatchAction`.
+pub struct ActionId {
+	pub id: U64
+	pub name: String
+}
+
+def ActionId {
+	pub fun New(name: String) -> ActionId {
+		ActionId{ id: HashWidgetId(0u64, "action:" + name); name: name }
+	}
+}
+
+def ActionId: Eq {
+	pub fun Eq(self, other: ActionId) -> Bool {
+		self.id == other.id && self.name == other.name
+	}
+}
+
+struct EntitySlot {
+	generation: U64
+	alive: Bool
+	dirty: Bool
+	tag: String
+	observers: List[ObserverId]
+}
+
+/// Retained entity store with generational handles, fine-grained dirty tracking, and observer IDs.
+pub struct EntityStore {
+	slots: List[EntitySlot]
+	freeIndices: List[I64]
+	dirtyIds: List[EntityId]
+	nextObserverId: U64
+	aliveCount: I64
+}
+
+def EntityStore {
+	pub fun New() -> EntityStore {
+		EntityStore{
+			slots: []
+			freeIndices: []
+			dirtyIds: []
+			nextObserverId: 1u64
+			aliveCount: 0
+		}
+	}
+
+	/// Allocates a new entity (reusing freed slots with an incremented generation).
+	pub fun Create(var self, tag: String) -> EntityId {
+		self.aliveCount += 1
+		if self.freeIndices.Len() > 0 {
+			match self.freeIndices.Pop() {
+				.Some(idx) => {
+					var slot = self.slots[idx]
+					let nextGen = slot.generation + 1u64
+					slot.generation = nextGen
+					slot.alive = true
+					slot.dirty = false
+					slot.tag = tag
+					slot.observers = []
+					self.slots[idx] = slot
+					return EntityId{ index: idx; generation: nextGen }
+				}
+				.None => {}
+			}
+		}
+		let idx = self.slots.Len()
+		self.slots.Push(EntitySlot{
+			generation: 1u64
+			alive: true
+			dirty: false
+			tag: tag
+			observers: []
+		})
+		EntityId{ index: idx; generation: 1u64 }
+	}
+
+	/// Returns `true` if `id` refers to a currently live entity matching its generation.
+	pub fun IsAlive(self, id: EntityId) -> Bool {
+		if id.index < 0 || id.index >= self.slots.Len() || id.generation == 0u64 {
+			return false
+		}
+		let slot = self.slots[id.index]
+		slot.alive && slot.generation == id.generation
+	}
+
+	/// Destroys `id`, invalidating all copies of the handle and releasing its observers.
+	pub fun Destroy(var self, id: EntityId) -> Bool {
+		if !self.IsAlive(id) {
+			return false
+		}
+		var slot = self.slots[id.index]
+		slot.alive = false
+		slot.dirty = false
+		slot.observers = []
+		self.slots[id.index] = slot
+		self.freeIndices.Push(id.index)
+		self.aliveCount -= 1
+		true
+	}
+
+	pub fun TagOf(self, id: EntityId) -> String {
+		if !self.IsAlive(id) {
+			return ""
+		}
+		self.slots[id.index].tag
+	}
+
+	/// Marks `id` dirty for fine-grained reactive re-rendering; idempotent per frame.
+	pub fun MarkDirty(var self, id: EntityId) -> Bool {
+		if !self.IsAlive(id) {
+			return false
+		}
+		var slot = self.slots[id.index]
+		if !slot.dirty {
+			slot.dirty = true
+			self.slots[id.index] = slot
+			self.dirtyIds.Push(id)
+		}
+		true
+	}
+
+	pub fun IsDirty(self, id: EntityId) -> Bool {
+		if !self.IsAlive(id) {
+			return false
+		}
+		self.slots[id.index].dirty
+	}
+
+	/// Returns and clears all live entities marked dirty since the previous `ConsumeDirty()`.
+	pub fun ConsumeDirty(var self) -> List[EntityId] {
+		let out: List[EntityId] = List[EntityId].WithCapacity(self.dirtyIds.Len())
+		var i = 0
+		for i < self.dirtyIds.Len() {
+			let id = self.dirtyIds[i]
+			if self.IsAlive(id) {
+				var slot = self.slots[id.index]
+				if slot.dirty {
+					slot.dirty = false
+					self.slots[id.index] = slot
+					out.Push(id)
+				}
+			}
+			i += 1
+		}
+		self.dirtyIds.Clear()
+		out
+	}
+
+	pub fun DirtyCount(self) -> I64 {
+		var count = 0
+		var i = 0
+		for i < self.dirtyIds.Len() {
+			if self.IsDirty(self.dirtyIds[i]) {
+				count += 1
+			}
+			i += 1
+		}
+		count
+	}
+
+	/// Registers a new observer ID watching `id`.
+	pub fun Subscribe(var self, id: EntityId) -> ?ObserverId {
+		if !self.IsAlive(id) {
+			return .None
+		}
+		let obs = ObserverId{ id: self.nextObserverId }
+		self.nextObserverId += 1u64
+		let slot = self.slots[id.index]
+		slot.observers.Push(obs)
+		self.slots[id.index] = slot
+		.Some(obs)
+	}
+
+	/// Removes an observer subscription from `id`.
+	pub fun Unsubscribe(var self, id: EntityId, obs: ObserverId) -> Bool {
+		if !self.IsAlive(id) {
+			return false
+		}
+		var slot = self.slots[id.index]
+		let next: List[ObserverId] = []
+		var removed = false
+		var i = 0
+		for i < slot.observers.Len() {
+			if slot.observers[i].id == obs.id {
+				removed = true
+			} else {
+				next.Push(slot.observers[i])
+			}
+			i += 1
+		}
+		if removed {
+			slot.observers = next
+			self.slots[id.index] = slot
+		}
+		removed
+	}
+
+	/// Returns a copy of observer IDs subscribed to `id`.
+	pub fun ObserversOf(self, id: EntityId) -> List[ObserverId] {
+		if !self.IsAlive(id) {
+			return []
+		}
+		let src = self.slots[id.index].observers
+		let out = List[ObserverId].WithCapacity(src.Len())
+		if src.Len() > 0 {
+			out.AppendSlice(src.AsSlice())
+		}
+		out
+	}
+
+	pub fun AliveCount(self) -> I64 {
+		self.aliveCount
+	}
+}
+
+/// Lifecycle stage of a `GpuiWindow` frame.
+pub enum FramePhase {
+	Idle
+	Layout
+	Prepaint
+	Paint
+	Finished
+}
+
+struct GpuiWindowState {
+	viewport: Rect
+	theme: DesignTheme
+	textSys: TextSystem
+	scene: Scene
+	focusTree: FocusTree
+	keymap: Keymap
+	entities: EntityStore
+	input: GuiInput
+	prevMouseDown: Bool
+	hoveredId: U64
+	activeId: U64
+	phase: FramePhase
+	frameCount: I64
+}
+
+/// GPUI frame driver orchestrating `BeginFrame` -> `Layout` -> `Prepaint` -> `Paint` -> `Scene`.
+pub struct GpuiWindow {
+	state: ^GpuiWindowState
+}
+
+def GpuiWindow {
+	/// Creates a `GpuiWindow` using the macOS Native Crisp default theme (`DesignTheme.Default()`).
+	pub fun New(width: F64, height: F64) -> GpuiWindow {
+		GpuiWindow.WithTheme(width, height, DesignTheme.Default())
+	}
+
+	/// Creates a `GpuiWindow` with an explicit `DesignTheme`.
+	pub fun WithTheme(width: F64, height: F64, theme: DesignTheme) -> GpuiWindow {
+		let vp = Rect.New(0.0, 0.0, MaxF64(0.0, width), MaxF64(0.0, height))
+		let st = box GpuiWindowState{
+			viewport: vp
+			theme: theme
+			textSys: TextSystem.New()
+			scene: Scene.New(vp)
+			focusTree: FocusTree.New()
+			keymap: Keymap.New()
+			entities: EntityStore.New()
+			input: GuiInput.New()
+			prevMouseDown: false
+			hoveredId: 0u64
+			activeId: 0u64
+			phase: .Idle
+			frameCount: 0
+		}
+		GpuiWindow{ state: st }
+	}
+
+	/// Begins a new frame, derives mouse edge transitions, handles Tab focus traversal, and resets the scene.
+	pub fun BeginFrame(self, input: GuiInput) {
+		let st = self.state
+		st.frameCount += 1
+		var eff = input
+		eff.mousePressed = input.mousePressed || (input.mouseDown && !st.prevMouseDown)
+		eff.mouseReleased = input.mouseReleased || (!input.mouseDown && st.prevMouseDown)
+		st.input = eff
+		if eff.HasTabForward() {
+			_ = st.focusTree.FocusNext()
+		} else if eff.HasTabBackward() {
+			_ = st.focusTree.FocusPrev()
+		}
+		st.scene.Reset(st.viewport)
+		st.hoveredId = 0u64
+		st.phase = .Layout
+	}
+
+	/// Phase 1: Computes Flexbox layout for `root` inside the window viewport.
+	pub fun Layout(self, root: Div) -> LayoutTree {
+		self.state.phase = .Layout
+		LayoutTree.RequestLayout(root, self.state.viewport, self.state.textSys)
+	}
+
+	/// Phase 2: Registers focusable nodes, computes hitboxes/hover/active state, and fires click callbacks.
+	pub fun Prepaint(self, var tree: LayoutTree) {
+		let st = self.state
+		st.phase = .Prepaint
+		let res = tree.Prepaint(st.input, st.activeId, var st.focusTree)
+		st.hoveredId = res.0
+		st.activeId = res.1
+		if st.input.mouseReleased {
+			st.activeId = 0u64
+		}
+		st.prevMouseDown = st.input.mouseDown
+	}
+
+	/// Phase 3: Emits all GPUI primitives for `tree` into the frame `Scene` and finishes the frame.
+	pub fun Paint(self, tree: LayoutTree) -> Scene {
+		let st = self.state
+		st.phase = .Paint
+		tree.Paint(var st.scene, st.textSys)
+		st.phase = .Finished
+		st.scene
+	}
+
+	/// Runs `Layout` -> `Prepaint` -> `Paint` in sequence and returns the resulting `Scene`.
+	pub fun RenderFrame(self, root: Div) -> Scene {
+		var tree = self.Layout(root)
+		self.Prepaint(var tree)
+		self.Paint(tree)
+	}
+
+	pub fun Viewport(self) -> Rect {
+		self.state.viewport
+	}
+
+	pub fun SetViewport(self, width: F64, height: F64) {
+		self.state.viewport = Rect.New(0.0, 0.0, MaxF64(0.0, width), MaxF64(0.0, height))
+	}
+
+	pub fun Theme(self) -> DesignTheme {
+		self.state.theme
+	}
+
+	pub fun SetTheme(self, theme: DesignTheme) {
+		self.state.theme = theme
+	}
+
+	pub fun TextSystem(self) -> TextSystem {
+		self.state.textSys
+	}
+
+	pub fun SetTextSystem(self, ts: TextSystem) {
+		self.state.textSys = ts
+	}
+
+	pub fun Scene(self) -> Scene {
+		self.state.scene
+	}
+
+	pub fun Phase(self) -> FramePhase {
+		self.state.phase
+	}
+
+	pub fun FrameCount(self) -> I64 {
+		self.state.frameCount
+	}
+
+	pub fun HoveredId(self) -> U64 {
+		self.state.hoveredId
+	}
+
+	pub fun ActiveId(self) -> U64 {
+		self.state.activeId
+	}
+
+	pub fun Input(self) -> GuiInput {
+		self.state.input
+	}
+
+	pub fun BindKey(self, context: String, keystroke: Keystroke, action: ActionId) {
+		self.state.keymap.Bind(context, keystroke, action)
+	}
+
+	pub fun DispatchKeystroke(self, keystroke: Keystroke, listener: (var DispatchContext) -> Unit) -> ?ActionId {
+		self.state.focusTree.DispatchKeystroke(self.state.keymap, keystroke, listener)
+	}
+
+	pub fun FocusedHandle(self) -> ?FocusHandle {
+		self.state.focusTree.Focused()
+	}
+
+	pub fun FocusHandle(self, handle: FocusHandle) -> Bool {
+		self.state.focusTree.Focus(handle)
+	}
+
+	pub fun CreateEntity(self, tag: String) -> EntityId {
+		self.state.entities.Create(tag)
+	}
+
+	pub fun MarkEntityDirty(self, id: EntityId) -> Bool {
+		self.state.entities.MarkDirty(id)
+	}
+
+	pub fun ConsumeDirtyEntities(self) -> List[EntityId] {
+		self.state.entities.ConsumeDirty()
+	}
+}

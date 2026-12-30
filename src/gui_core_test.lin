@@ -1,0 +1,418 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+struct IntCell {
+	value: I64
+}
+
+struct PairedSurf {
+	surf: SoftwareSurface
+}
+
+fun ApproxEq(a: F64, b: F64, eps: F64) -> Bool {
+	let d = a - b
+	if d < 0.0 { -d <= eps } else { d <= eps }
+}
+
+fun StartsWith(s: String, prefix: String) -> Bool {
+	if prefix.Len() > s.Len() {
+		return false
+	}
+	s.Slice(0, prefix.Len()) == prefix
+}
+
+@Test
+fun TestGeometryColorAndTheme(t: ^testing.Test) {
+	// Vec2
+	let v1 = Vec2.New(3.0, 4.0)
+	let v2 = Vec2.New(1.0, 2.0)
+	let vSum = v1.Add(v2)
+	let vDiff = v1.Sub(v2)
+	let vScaled = v2.Scale(3.0)
+	t.Assert(ApproxEq(vSum.x, 4.0, 0.001) && ApproxEq(vSum.y, 6.0, 0.001), "Vec2.Add")
+	t.Assert(ApproxEq(vDiff.x, 2.0, 0.001) && ApproxEq(vDiff.y, 2.0, 0.001), "Vec2.Sub")
+	t.Assert(ApproxEq(vScaled.x, 3.0, 0.001) && ApproxEq(vScaled.y, 6.0, 0.001), "Vec2.Scale")
+
+	// Rect & EdgeInsets
+	let rA = Rect.New(10.0, 20.0, 100.0, 50.0)
+	let rB = Rect.New(60.0, 40.0, 80.0, 60.0)
+	let inter = rA.Intersect(rB)
+	t.Assert(ApproxEq(inter.x, 60.0, 0.001) && ApproxEq(inter.y, 40.0, 0.001), "Rect.Intersect origin")
+	t.Assert(ApproxEq(inter.width, 50.0, 0.001) && ApproxEq(inter.height, 30.0, 0.001), "Rect.Intersect size")
+	t.Assert(rA.Contains(Vec2.New(10.0, 20.0)), "Rect contains top-left")
+	t.Assert(!rA.Contains(Vec2.New(110.0, 70.0)), "Rect excludes bottom-right")
+
+	let inset = rA.Inset(EdgeInsets.Symmetric(10.0, 5.0))
+	t.Assert(ApproxEq(inset.x, 20.0, 0.001) && ApproxEq(inset.y, 25.0, 0.001), "Rect.Inset origin")
+	t.Assert(ApproxEq(inset.width, 80.0, 0.001) && ApproxEq(inset.height, 40.0, 0.001), "Rect.Inset size")
+
+	// Color hex parsing (#RGB, #RGBA, #RRGGBB, #RRGGBBAA, invalid)
+	match Color.ParseHex("#f0a") {
+		.Some(c) => {
+			t.Equal(c.r, 255u8)
+			t.Equal(c.g, 0u8)
+			t.Equal(c.b, 170u8)
+			t.Equal(c.a, 255u8)
+		}
+		.None => t.Fail("Expected valid #RGB parse")
+	}
+	match Color.ParseHex("#1234") {
+		.Some(c) => {
+			t.Equal(c.r, 0x11u8)
+			t.Equal(c.g, 0x22u8)
+			t.Equal(c.b, 0x33u8)
+			t.Equal(c.a, 0x44u8)
+		}
+		.None => t.Fail("Expected valid #RGBA parse")
+	}
+	match Color.ParseHex("3B82F6") {
+		.Some(c) => {
+			t.Equal(c.r, 59u8)
+			t.Equal(c.g, 130u8)
+			t.Equal(c.b, 246u8)
+			t.Equal(c.a, 255u8)
+		}
+		.None => t.Fail("Expected valid RRGGBB parse")
+	}
+	match Color.ParseHex("#10203080") {
+		.Some(c) => {
+			t.Equal(c.r, 0x10u8)
+			t.Equal(c.g, 0x20u8)
+			t.Equal(c.b, 0x30u8)
+			t.Equal(c.a, 0x80u8)
+			t.Equal(c.ToU32(), 0x10203080u32)
+			let rt = Color.FromU32(c.ToU32())
+			t.Assert(rt == c, "Color U32 round-trip")
+		}
+		.None => t.Fail("Expected valid #RRGGBBAA parse")
+	}
+	match Color.ParseHex("#zzzzzz") {
+		.Some(_) => t.Fail("Invalid hex must return None")
+		.None => {}
+	}
+
+	// Porter-Duff straight-alpha blending
+	let bg = Color.Rgb(0u8, 0u8, 200u8)
+	let fg = Color.Rgba(200u8, 0u8, 0u8, 128u8)
+	let blended = fg.BlendOver(bg)
+	t.Equal(blended.a, 255u8)
+	t.Assert(blended.r >= 99u8 && blended.r <= 101u8, "Alpha blend red midpoint")
+	t.Assert(blended.b >= 99u8 && blended.b <= 101u8, "Alpha blend blue midpoint")
+
+	// Theme presets & customization
+	let dark = Theme.Dark()
+		.WithAccent(Color.Rgb(236u8, 72u8, 153u8))
+		.WithFontScale(2)
+		.WithCornerRadius(6.0)
+		.WithSpacing(12.0)
+	let light = Theme.Light()
+	t.Assert(dark.background.r < light.background.r, "Dark theme darker than Light theme")
+	t.Equal(dark.fontScale, 2)
+	t.Assert(ApproxEq(dark.spacing, 12.0, 0.001), "Custom theme spacing")
+	t.Assert(ApproxEq(dark.cornerRadius, 6.0, 0.001), "Custom theme cornerRadius")
+	t.Assert(ApproxEq(dark.LineHeight(), 16.0, 0.001), "Scaled line height")
+}
+
+@Test
+fun TestDrawListClipStackAndSoftwareRasterizerPixels(t: ^testing.Test) {
+	// 1. Verify DrawList clip-stack intersection & balance
+	var dl = DrawList.New()
+	dl.PushClip(Rect.New(10.0, 10.0, 80.0, 80.0))
+	dl.PushClip(Rect.New(30.0, 20.0, 100.0, 40.0))
+	t.Equal(dl.ClipDepth(), 2)
+	match dl.CurrentClip() {
+		.Some(c) => {
+			t.Assert(ApproxEq(c.x, 30.0, 0.01) && ApproxEq(c.y, 20.0, 0.01), "Nested clip origin")
+			t.Assert(ApproxEq(c.width, 60.0, 0.01) && ApproxEq(c.height, 40.0, 0.01), "Nested clip size")
+		}
+		.None => t.Fail("Expected active clip")
+	}
+	dl.FillRect(Rect.New(0.0, 0.0, 120.0, 100.0), Color.Red())
+	dl.PopClip()
+	dl.PopClip()
+	t.Equal(dl.ClipDepth(), 0)
+
+	let bg = Color.Rgb(10u8, 10u8, 10u8)
+	var clipSurface = SoftwareSurface.NewFilled(120, 100, bg)
+	clipSurface.Render(dl)
+
+	t.Assert(clipSurface.GetPixel(35, 25) == Color.Red(), "Pixel inside nested clip is rendered")
+	t.Assert(clipSurface.GetPixel(89, 59) == Color.Red(), "Corner pixel inside nested clip is rendered")
+	t.Assert(clipSurface.GetPixel(29, 25) == bg, "Pixel left of clip untouched")
+	t.Assert(clipSurface.GetPixel(90, 25) == bg, "Pixel right of clip untouched")
+	t.Assert(clipSurface.GetPixel(40, 19) == bg, "Pixel above clip untouched")
+	t.Assert(clipSurface.GetPixel(40, 60) == bg, "Pixel below clip untouched")
+	t.Equal(clipSurface.CountNonBackgroundPixels(bg), 60 * 40)
+
+	// 2. Render full immediate-mode UI scene to SoftwareSurface and verify non-zero widget pixels & PPM export
+	let theme = Theme.Dark()
+	let ui = UiContext.WithTheme(320.0, 240.0, theme)
+	let tabs: List[String] = ["Overview", "Controls"]
+
+	ui.BeginFrame(GuiInput.New().WithMousePos(60.0, 90.0))
+	ui.BeginPadding(EdgeInsets.All(8.0))
+	_ = ui.Panel("Lin Pure GUI", 224.0) { =>
+		_ = ui.Heading("Dashboard")
+		_ = ui.Tabs("nav", tabs, 0)
+		_ = ui.ProgressBar(0.65)
+		_ = ui.Checkbox("Dark Mode", true)
+		_ = ui.Slider("Opacity", 0.75, 0.0, 1.0)
+		_ = ui.TextInput("search", "Hello", "Search...")
+		_ = ui.PrimaryButton("Launch")
+	}
+	_ = ui.EndLayout()
+	let frameDrawList = ui.EndFrame()
+	t.Assert(frameDrawList.Len() > 15, "Full UI emits rich DrawList")
+	t.Equal(frameDrawList.ClipDepth(), 0)
+
+	var surface = SoftwareSurface.NewFilled(320, 240, theme.background)
+	surface.Render(frameDrawList)
+
+	let drawnPixels = surface.CountNonBackgroundPixels(theme.background)
+	t.Assert(drawnPixels > 5000, "Rendered UI must draw substantial non-background pixels")
+	t.Assert(surface.GetPixel(2, 2) == theme.background, "Outer margin remains untouched background")
+	t.Assert(surface.GetPixel(20, 20) != theme.background, "Panel header area is painted")
+
+	let ppmP3 = surface.ToPpmP3()
+	t.Assert(StartsWith(ppmP3, "P3\n320 240\n255\n"), "Valid PPM P3 header")
+
+	let ppmP6 = surface.ToPpmP6()
+	let expectedHeader = "P6\n320 240\n255\n"
+	t.Equal(ppmP6.Len(), expectedHeader.Len() + 320 * 240 * 3)
+}
+
+@Test
+fun TestThemeRolesMeasureCacheAndBufferReuse(t: ^testing.Test) {
+	let dark = Theme.Dark()
+	t.Assert(dark.Color(.Background) == dark.background)
+	t.Assert(dark.Color(.Accent) == dark.accent)
+	t.Assert(dark.Color(.BorderFocused) == dark.borderFocused)
+	t.Assert(dark.Color(.Danger) == dark.danger)
+	let light = Theme.Light()
+	t.Assert(light.Color(.Surface) == light.surface)
+	t.Assert(light.Color(.InputBg) == light.inputBg)
+
+	var cache = TextMeasureCache.New()
+	t.Equal(cache.Len(), 0)
+	let m1 = cache.Measure("Hello Lin", 1)
+	let m2 = cache.Measure("Hello Lin", 1)
+	t.Assert(m1 == m2)
+	t.Equal(cache.Len(), 1)
+	let expected = MeasureText("Hello Lin", 1)
+	t.Assert(ApproxEq(m1.x, expected.x, 0.001) && ApproxEq(m1.y, expected.y, 0.001))
+	_ = cache.Measure("Hello Lin", 2)
+	t.Equal(cache.Len(), 2)
+	cache.Clear()
+	t.Equal(cache.Len(), 0)
+
+	var dl = DrawList.New()
+	dl.FillRect(Rect.New(0.0, 0.0, 10.0, 10.0), Color.Red())
+	dl.PushClip(Rect.New(0.0, 0.0, 5.0, 5.0))
+	t.Equal(dl.Len(), 2)
+	t.Equal(dl.ClipDepth(), 1)
+	dl.Clear()
+	t.Equal(dl.Len(), 0)
+	t.Equal(dl.ClipDepth(), 0)
+
+	var ls = LayoutStack.New(Rect.New(0.0, 0.0, 100.0, 100.0))
+	ls.BeginVStack(4.0, .Stretch)
+	_ = ls.AllocateRect(20.0, 10.0)
+	ls.Reset(Rect.New(0.0, 0.0, 200.0, 150.0))
+	t.Equal(ls.Depth(), 1)
+	t.Assert(ApproxEq(ls.CurrentBounds().width, 200.0, 0.001))
+
+	var surf = SoftwareSurface.NewFilled(4, 3, Color.Black())
+	surf.PushClip(Rect.New(0.0, 0.0, 1.0, 1.0))
+	surf.Resize(5, 2, Color.White())
+	t.Equal(surf.Width(), 5)
+	t.Equal(surf.Height(), 2)
+	t.Assert(surf.ActiveClip().width == 5.0)
+	t.Assert(surf.GetPixel(0, 0) == Color.White())
+
+	let ui1 = UiContext.New(200.0, 100.0)
+	let ui2 = UiContext.New(200.0, 100.0)
+	ui1.BeginFrameWithTheme(GuiInput.New(), Theme.Dark())
+	ui2.BeginFrameWithTheme(GuiInput.New(), Theme.Light())
+	_ = ui1.EndFrame()
+	_ = ui2.EndFrame()
+	t.Assert(ui1.Theme().Color(.Background) == Theme.Dark().background)
+	t.Assert(ui2.Theme().Color(.Background) == Theme.Light().background)
+	let measured = ui1.MeasureText("Cache me", 1)
+	t.Assert(measured.x > 0.0 && measured.y > 0.0)
+}
+
+@Test
+fun TestRetainedFrameDrawListAndSurfaceAliasSafety(t: ^testing.Test) {
+	let theme = Theme.Dark()
+	let bg = theme.background
+	let ui = UiContext.WithTheme(200.0, 120.0, theme)
+	ui.BeginFrame(GuiInput.New())
+	ui.FillBackground()
+	_ = ui.Label("First frame")
+	let frame1 = ui.EndFrame()
+	let frame1Len = frame1.Len()
+	t.Assert(frame1Len >= 2, "frame 1 records background and label")
+
+	var s1 = SoftwareSurface.NewFilled(200, 120, bg)
+	s1.Render(frame1)
+	let drawn1 = s1.CountNonBackgroundPixels(bg)
+	t.Assert(drawn1 > 0, "frame 1 renders non-background pixels")
+
+	ui.BeginFrame(GuiInput.New())
+	ui.FillBackground()
+	_ = ui.Label("Second frame")
+	_ = ui.Label("Extra content")
+	let frame2 = ui.EndFrame()
+	t.Equal(frame1.Len(), frame1Len)
+	t.Assert(frame1.Len() >= 2, "frame 1 snapshot survives frame 2 BeginFrame")
+	t.Assert(frame2.Len() >= 3, "frame 2 records its own commands")
+
+	var s1Again = SoftwareSurface.NewFilled(200, 120, bg)
+	s1Again.Render(frame1)
+	t.Equal(s1Again.CountNonBackgroundPixels(bg), drawn1)
+	var s2 = SoftwareSurface.NewFilled(200, 120, bg)
+	s2.Render(frame2)
+	t.Assert(s2.CountNonBackgroundPixels(bg) > drawn1, "frame 2 has additional label pixels")
+
+	let snapshot = ui.DrawList()
+	t.Equal(snapshot.Len(), frame2.Len())
+	var clone = frame2.Clone()
+	let frame2Len = frame2.Len()
+	clone.Clear()
+	t.Equal(clone.Len(), 0)
+	t.Equal(frame2.Len(), frame2Len)
+	t.Assert(snapshot.Len() >= 2)
+
+	var orig = SoftwareSurface.NewFilled(4, 3, Color.Red())
+	orig.SetPixel(1, 1, Color.Green())
+	let retained = orig
+	var resized = orig
+	resized.Resize(5, 2, Color.Blue())
+	t.Equal(resized.Width(), 5)
+	t.Equal(resized.Height(), 2)
+	t.Assert(resized.GetPixel(0, 0) == Color.Blue())
+	t.Equal(retained.Width(), 4)
+	t.Equal(retained.Height(), 3)
+	t.Assert(retained.GetPixel(0, 0) == Color.Red(), "retained surface base pixel survives Resize")
+	t.Assert(retained.GetPixel(1, 1) == Color.Green(), "retained surface pixel survives Resize")
+	t.Assert(retained.CountNonBackgroundPixels(Color.Black()) == 12, "retained surface keeps all 12 pixels")
+
+	var cloned = retained.Clone()
+	cloned.Clear(Color.White())
+	t.Assert(cloned.GetPixel(1, 1) == Color.White())
+	t.Assert(retained.GetPixel(1, 1) == Color.Green(), "Clear on clone does not touch source")
+	t.Assert(retained.GetPixel(0, 0) == Color.Red())
+}
+
+@Test
+fun TestDrawListCommandsSnapshotIsolation(t: ^testing.Test) {
+	var dl = DrawList.New()
+	dl.FillRect(Rect.New(0.0, 0.0, 12.0, 12.0), Color.Red())
+	dl.Text(Vec2.New(2.0, 3.0), "Hi", Color.White(), 1)
+	t.Equal(dl.Len(), 2)
+
+	let leaked = dl.Commands()
+	t.Equal(leaked.Len(), 2)
+	_ = leaked.Pop()
+	leaked.Clear()
+	t.Equal(leaked.Len(), 0)
+	t.Equal(dl.Len(), 2)
+
+	let snapshot = dl.Commands()
+	dl.Line(Vec2.New(0.0, 0.0), Vec2.New(10.0, 10.0), Color.Blue(), 1.0)
+	t.Equal(snapshot.Len(), 2)
+	t.Equal(dl.Len(), 3)
+
+	var surface = SoftwareSurface.NewFilled(16, 16, Color.Black())
+	surface.Render(dl)
+	t.Assert(surface.GetPixel(8, 1) == Color.Red(), "draw list remains renderable after Commands mutation")
+
+	let ui = UiContext.New(80.0, 60.0)
+	ui.BeginFrame(GuiInput.New())
+	ui.FillBackground()
+	let frame = ui.EndFrame()
+	let frameLen = frame.Len()
+	let ctxCmds = ui.DrawList().Commands()
+	ctxCmds.Clear()
+	t.Equal(frame.Len(), frameLen)
+	t.Assert(ui.DrawList().Len() >= 1, "clearing commands copy does not corrupt context draw list")
+}
+
+@Test
+fun TestDraw2dReuseFontColorAndPpmExport(t: ^testing.Test) {
+	t.Equal(FONT_5X7_WIDTH, 5)
+	t.Equal(FONT_5X7_HEIGHT, 7)
+	t.Equal(FONT_5X7_ADVANCE_X, 6)
+	t.Equal(FONT_5X7_ADVANCE_Y, 8)
+	t.Equal(Font5x7Glyph(b'A'), 0x0e_11_11_1f_11_11_11u64)
+	t.Equal(Font5x7Glyph(b' '), 0x00_00_00_00_00_00_00u64)
+	t.Equal(Font5x7Glyph(b'~'), 0x00_00_08_15_02_00_00u64)
+	t.Equal(Font5x7Glyph(0x01u8), Font5x7Glyph(b'?'))
+	t.Assert(Font5x7Pixel(b'A', 1, 0), "A top row lit")
+	t.Assert(!Font5x7Pixel(b'A', 0, 0), "A top-left dim")
+	t.Assert(Font5x7Pixel(b'A', 0, 1), "A second row left lit")
+	t.Assert(!Font5x7Pixel(b'A', 0, 7), "row out of range dim")
+	t.Assert(!Font5x7Pixel(b'A', -1, 0), "col out of range dim")
+
+	t.Equal(MeasureTextWidth("", 1), 0.0)
+	t.Equal(MeasureTextWidth("Hi", 1), 11.0)
+	t.Equal(MeasureTextWidth("Hi\nX", 1), 11.0)
+	t.Equal(MeasureTextWidth("Hi", 2), 22.0)
+	t.Equal(MeasureTextHeight("", 1), 0.0)
+	t.Equal(MeasureTextHeight("Hi", 1), 7.0)
+	t.Equal(MeasureTextHeight("Hi\nX", 1), 15.0)
+	t.Equal(MeasureTextHeight("Hi", 2), 14.0)
+	let mv = MeasureText("Hi", 2)
+	t.Assert(ApproxEq(mv.x, 22.0, 0.001) && ApproxEq(mv.y, 14.0, 0.001), "MeasureText wrapper")
+
+	var fontSurf = SoftwareSurface.NewFilled(12, 10, Color.Black())
+	fontSurf.DrawText(Vec2.New(1.0, 1.0), "A", Color.White(), 1)
+	t.Assert(fontSurf.GetPixel(2, 1) == Color.White(), "A glyph pixel drawn at +1,+1")
+	t.Assert(fontSurf.GetPixel(1, 1) == Color.Black(), "A glyph dim pixel untouched")
+	t.Assert(fontSurf.GetPixel(1, 2) == Color.White(), "A second row left drawn")
+	t.Assert(fontSurf.GetPixel(3, 4) == Color.White(), "A crossbar drawn")
+	t.Assert(fontSurf.GetPixel(2, 2) == Color.Black(), "A interior dim")
+
+	let c = Color.FromU32(0x11223344u32)
+	t.Assert(c.r == 0x11u8 && c.g == 0x22u8 && c.b == 0x33u8 && c.a == 0x44u8, "FromU32 channels")
+	t.Equal(Color.Rgba(0xdeu8, 0xadu8, 0xbeu8, 0xefu8).ToU32(), 0xdeadbeefu32)
+	t.Equal(Color.FromU32(c.ToU32()), c)
+	let dstOpaque = Color.Rgba(0u8, 0u8, 200u8, 255u8)
+	let srcHalf = Color.Rgba(200u8, 0u8, 0u8, 128u8)
+	t.Assert(Color.AlphaBlend(dstOpaque, srcHalf) == Color.Rgba(100u8, 0u8, 100u8, 255u8), "Half alpha over opaque")
+	let dstSemi = Color.Rgba(10u8, 20u8, 30u8, 128u8)
+	let srcSemi = Color.Rgba(200u8, 100u8, 50u8, 128u8)
+	t.Assert(Color.AlphaBlend(dstSemi, srcSemi) == Color.Rgba(137u8, 73u8, 43u8, 192u8), "Half alpha over half alpha")
+	let srcZero = Color.Rgba(200u8, 100u8, 50u8, 0u8)
+	t.Assert(Color.AlphaBlend(dstSemi, srcZero) == dstSemi, "Transparent src preserves dst")
+	let dstZero = Color.Rgba(10u8, 20u8, 30u8, 0u8)
+	t.Assert(Color.AlphaBlend(dstZero, srcSemi) == srcSemi, "Transparent dst becomes src")
+	t.Assert(
+		Color.AlphaBlend(dstOpaque, Color.Rgb(1u8, 2u8, 3u8)) == Color.Rgb(1u8, 2u8, 3u8),
+		"Opaque src replaces dst",
+	)
+
+	var ppmSurf = SoftwareSurface.NewFilled(2, 1, Color.Rgb(10u8, 20u8, 30u8))
+	ppmSurf.SetPixel(1, 0, Color.Rgb(40u8, 50u8, 60u8))
+	t.Assert(ppmSurf.ToPpmP3() == "P3\n2 1\n255\n10 20 30 40 50 60\n", "PPM P3 exact bytes")
+	let p6 = ppmSurf.ToPpmP6()
+	let expectedP6: List[U8] = [80, 54, 10, 50, 32, 49, 10, 50, 53, 53, 10, 10, 20, 30, 40, 50, 60]
+	t.Equal(p6.Len(), expectedP6.Len())
+	var k = 0
+	for k < expectedP6.Len() {
+		t.Equal(p6[k], expectedP6[k])
+		k += 1
+	}
+
+	let emptySurf = SoftwareSurface.NewFilled(0, 0, Color.Black())
+	t.Assert(emptySurf.ToPpmP3() == "P3\n0 0\n255\n", "Empty PPM P3 header")
+	let emptyP6 = emptySurf.ToPpmP6()
+	let expectedEmptyP6: List[U8] = [80, 54, 10, 48, 32, 48, 10, 50, 53, 53, 10]
+	t.Equal(emptyP6.Len(), expectedEmptyP6.Len())
+	var e = 0
+	for e < expectedEmptyP6.Len() {
+		t.Equal(emptyP6[e], expectedEmptyP6[e])
+		e += 1
+	}
+}

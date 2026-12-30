@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  LIN_VERSION: "0.22.0-rc.1"
+  LIN_VERSION: "0.22.0-rc.2"
 
 jobs:
   check:
@@ -52,11 +52,38 @@ jobs:
       - name: Fetch dependencies
         run: lin fetch .
 
+      - name: Hard quality gates (<=600L, 0 TODO, pure-Lin)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in src/*.lin; do
+            lines=$(wc -l < "$f")
+            if [ "$lines" -gt 600 ]; then
+              echo "FAIL: $f has $lines lines (limit 600)"
+              exit 1
+            fi
+          done
+          if grep -rnE '//[[:space:]]*TODO' src/; then
+            echo "FAIL: TODO comment found in src/"
+            exit 1
+          fi
+          for f in src/*.lin; do
+            case "$f" in *_test.lin) continue ;; esac
+            if grep -nE 'import std\.ffi|@Extern|@Link' "$f"; then
+              echo "FAIL: FFI/Extern/Link found in pure-Lin source $f"
+              exit 1
+            fi
+          done
+
       - name: Format check
         run: lin fmt --check .
 
-      - name: Static check
-        run: lin check --deny-warnings .
+      - name: Static check (including tests)
+        run: lin check --deny-warnings --include-tests .
+
+      - name: Static check (wasm32-wasi)
+        run: lin check --target wasm32-wasi --deny-warnings .
 
       - name: Run tests
         run: lin test --no-cache -v .

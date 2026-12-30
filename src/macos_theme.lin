@@ -1,0 +1,341 @@
+//! macOS Native Crisp 42-token design system (`DesignTheme`, `ThemeMode`, `ShadowSpec`,
+//! `CornerRadii`, `SpacingScale`, `TypographyScale`) with Light/Dark/Acorn/Lin/Everon presets.
+
+/// Light or Dark appearance mode for `DesignTheme`.
+pub enum ThemeMode {
+	Light
+	Dark
+}
+
+/// Analytical drop shadow specification compatible with `SceneShadow`.
+pub struct ShadowSpec {
+	pub offsetX: F64 = 0.0
+	pub offsetY: F64 = 0.0
+	pub blurRadius: F64 = 0.0
+	pub spread: F64 = 0.0
+	pub color: Color = Color.Transparent()
+}
+
+def ShadowSpec {
+	pub fun None() -> ShadowSpec {
+		ShadowSpec{}
+	}
+
+	pub fun New(offsetX: F64, offsetY: F64, blurRadius: F64, spread: F64, color: Color) -> ShadowSpec {
+		ShadowSpec{
+			offsetX: offsetX
+			offsetY: offsetY
+			blurRadius: MaxF64(0.0, blurRadius)
+			spread: spread
+			color: color
+		}
+	}
+
+	/// Subtle elevation shadow for cards and raised macOS controls.
+	pub fun Sm() -> ShadowSpec {
+		ShadowSpec.New(0.0, 1.0, 3.0, 0.0, Color.Rgba(0u8, 0u8, 0u8, 22u8))
+	}
+
+	/// Medium elevation shadow for popovers and dropdown menus.
+	pub fun Md() -> ShadowSpec {
+		ShadowSpec.New(0.0, 4.0, 12.0, 0.0, Color.Rgba(0u8, 0u8, 0u8, 32u8))
+	}
+
+	/// Deep elevation shadow for modal dialogs and command palettes.
+	pub fun Lg() -> ShadowSpec {
+		ShadowSpec.New(0.0, 12.0, 28.0, 0.0, Color.Rgba(0u8, 0u8, 0u8, 46u8))
+	}
+}
+
+/// Standard corner radius scale matching macOS native control geometry.
+pub struct CornerRadii {
+	pub xs: F64 = 4.0
+	pub sm: F64 = 6.0
+	pub md: F64 = 8.0
+	pub lg: F64 = 12.0
+}
+
+def CornerRadii {
+	pub fun Default() -> CornerRadii {
+		CornerRadii{}
+	}
+}
+
+/// Standardized spacing tokens in logical pixels.
+pub struct SpacingScale {
+	pub xs: F64 = 4.0
+	pub sm: F64 = 6.0
+	pub md: F64 = 8.0
+	pub lg: F64 = 12.0
+	pub xl: F64 = 16.0
+	pub xxl: F64 = 24.0
+}
+
+def SpacingScale {
+	pub fun Default() -> SpacingScale {
+		SpacingScale{}
+	}
+}
+
+/// macOS desktop typography and bar/row metric scale in logical pixels.
+pub struct TypographyScale {
+	pub body: F64 = 13.0
+	pub sm: F64 = 11.0
+	pub mono: F64 = 12.0
+	pub title: F64 = 15.0
+	pub toolbarHeight: F64 = 40.0
+	pub rowHeight: F64 = 28.0
+}
+
+def TypographyScale {
+	pub fun Default() -> TypographyScale {
+		TypographyScale{}
+	}
+}
+
+/// Complete 42-token macOS Native Crisp design theme powering `Div`, `Scene`, and desktop apps.
+pub struct DesignTheme {
+	pub mode: ThemeMode
+	pub windowBg: Color
+	pub sidebarBg: Color
+	pub canvasBg: Color
+	pub toolbarBg: Color
+	pub rowAlt: Color
+	pub surfaceElevated: Color
+	pub surfaceOverlay: Color
+	pub popoverBg: Color
+	pub controlBg: Color
+	pub controlHover: Color
+	pub controlActive: Color
+	pub inputBg: Color
+	pub inputBorder: Color
+	pub hairline: Color
+	pub borderStrong: Color
+	pub borderFocused: Color
+	pub textPrimary: Color
+	pub textSecondary: Color
+	pub textTertiary: Color
+	pub textDisabled: Color
+	pub textOnAccent: Color
+	pub accent: Color
+	pub accentHover: Color
+	pub accentActive: Color
+	pub accentSubtle: Color
+	pub selectionFocused: Color
+	pub selectionFocusedText: Color
+	pub selectionUnfocused: Color
+	pub selectionUnfocusedText: Color
+	pub success: Color
+	pub successSubtle: Color
+	pub warning: Color
+	pub warningSubtle: Color
+	pub danger: Color
+	pub dangerSubtle: Color
+	pub shadowSm: ShadowSpec
+	pub shadowMd: ShadowSpec
+	pub shadowLg: ShadowSpec
+	pub radii: CornerRadii
+	pub spacing: SpacingScale
+	pub typography: TypographyScale
+}
+
+def DesignTheme {
+	/// Default design theme: macOS Native Crisp Light (`DesignTheme.MacOsLight()`).
+	pub fun Default() -> DesignTheme {
+		DesignTheme.MacOsLight()
+	}
+
+	/// macOS Native Crisp Light theme (`#F5F5F7` sidebar, `#FFFFFF` canvas, `#007AFF` accent).
+	pub fun MacOsLight() -> DesignTheme {
+		DesignTheme{
+			mode: .Light
+			windowBg: Color.Rgb(245u8, 245u8, 247u8)
+			sidebarBg: Color.Rgb(245u8, 245u8, 247u8)
+			canvasBg: Color.Rgb(255u8, 255u8, 255u8)
+			toolbarBg: Color.Rgb(250u8, 250u8, 252u8)
+			rowAlt: Color.Rgb(249u8, 250u8, 251u8)
+			surfaceElevated: Color.Rgb(255u8, 255u8, 255u8)
+			surfaceOverlay: Color.Rgba(0u8, 0u8, 0u8, 56u8)
+			popoverBg: Color.Rgb(255u8, 255u8, 255u8)
+			controlBg: Color.Rgb(242u8, 242u8, 247u8)
+			controlHover: Color.Rgb(229u8, 229u8, 234u8)
+			controlActive: Color.Rgb(209u8, 209u8, 214u8)
+			inputBg: Color.Rgb(255u8, 255u8, 255u8)
+			inputBorder: Color.Rgba(0u8, 0u8, 0u8, 36u8)
+			hairline: Color.Rgba(0u8, 0u8, 0u8, 20u8)
+			borderStrong: Color.Rgba(0u8, 0u8, 0u8, 46u8)
+			borderFocused: Color.Rgb(0u8, 122u8, 255u8)
+			textPrimary: Color.Rgb(29u8, 29u8, 31u8)
+			textSecondary: Color.Rgb(110u8, 110u8, 115u8)
+			textTertiary: Color.Rgb(142u8, 142u8, 147u8)
+			textDisabled: Color.Rgb(174u8, 174u8, 178u8)
+			textOnAccent: Color.Rgb(255u8, 255u8, 255u8)
+			accent: Color.Rgb(0u8, 122u8, 255u8)
+			accentHover: Color.Rgb(0u8, 102u8, 214u8)
+			accentActive: Color.Rgb(0u8, 88u8, 194u8)
+			accentSubtle: Color.Rgba(0u8, 122u8, 255u8, 28u8)
+			selectionFocused: Color.Rgb(0u8, 122u8, 255u8)
+			selectionFocusedText: Color.Rgb(255u8, 255u8, 255u8)
+			selectionUnfocused: Color.Rgb(229u8, 229u8, 234u8)
+			selectionUnfocusedText: Color.Rgb(29u8, 29u8, 31u8)
+			success: Color.Rgb(40u8, 205u8, 65u8)
+			successSubtle: Color.Rgba(40u8, 205u8, 65u8, 32u8)
+			warning: Color.Rgb(255u8, 159u8, 10u8)
+			warningSubtle: Color.Rgba(255u8, 159u8, 10u8, 36u8)
+			danger: Color.Rgb(255u8, 59u8, 48u8)
+			dangerSubtle: Color.Rgba(255u8, 59u8, 48u8, 32u8)
+			shadowSm: ShadowSpec.Sm()
+			shadowMd: ShadowSpec.Md()
+			shadowLg: ShadowSpec.Lg()
+			radii: CornerRadii.Default()
+			spacing: SpacingScale.Default()
+			typography: TypographyScale.Default()
+		}
+	}
+
+	/// macOS Native Graphite Dark theme (`#1E1E1E` window, `#252527` sidebar, `#0A84FF` accent).
+	pub fun MacOsDark() -> DesignTheme {
+		DesignTheme{
+			mode: .Dark
+			windowBg: Color.Rgb(30u8, 30u8, 30u8)
+			sidebarBg: Color.Rgb(37u8, 37u8, 39u8)
+			canvasBg: Color.Rgb(30u8, 30u8, 30u8)
+			toolbarBg: Color.Rgb(40u8, 40u8, 42u8)
+			rowAlt: Color.Rgb(36u8, 36u8, 38u8)
+			surfaceElevated: Color.Rgb(44u8, 44u8, 46u8)
+			surfaceOverlay: Color.Rgba(0u8, 0u8, 0u8, 128u8)
+			popoverBg: Color.Rgb(44u8, 44u8, 46u8)
+			controlBg: Color.Rgb(58u8, 58u8, 60u8)
+			controlHover: Color.Rgb(72u8, 72u8, 74u8)
+			controlActive: Color.Rgb(44u8, 44u8, 46u8)
+			inputBg: Color.Rgb(28u8, 28u8, 30u8)
+			inputBorder: Color.Rgba(255u8, 255u8, 255u8, 38u8)
+			hairline: Color.Rgba(255u8, 255u8, 255u8, 26u8)
+			borderStrong: Color.Rgba(255u8, 255u8, 255u8, 52u8)
+			borderFocused: Color.Rgb(10u8, 132u8, 255u8)
+			textPrimary: Color.Rgb(245u8, 245u8, 247u8)
+			textSecondary: Color.Rgb(152u8, 152u8, 157u8)
+			textTertiary: Color.Rgb(118u8, 118u8, 124u8)
+			textDisabled: Color.Rgb(92u8, 92u8, 98u8)
+			textOnAccent: Color.Rgb(255u8, 255u8, 255u8)
+			accent: Color.Rgb(10u8, 132u8, 255u8)
+			accentHover: Color.Rgb(64u8, 156u8, 255u8)
+			accentActive: Color.Rgb(0u8, 112u8, 224u8)
+			accentSubtle: Color.Rgba(10u8, 132u8, 255u8, 44u8)
+			selectionFocused: Color.Rgb(10u8, 132u8, 255u8)
+			selectionFocusedText: Color.Rgb(255u8, 255u8, 255u8)
+			selectionUnfocused: Color.Rgb(58u8, 58u8, 60u8)
+			selectionUnfocusedText: Color.Rgb(245u8, 245u8, 247u8)
+			success: Color.Rgb(48u8, 209u8, 88u8)
+			successSubtle: Color.Rgba(48u8, 209u8, 88u8, 42u8)
+			warning: Color.Rgb(255u8, 159u8, 10u8)
+			warningSubtle: Color.Rgba(255u8, 159u8, 10u8, 44u8)
+			danger: Color.Rgb(255u8, 69u8, 58u8)
+			dangerSubtle: Color.Rgba(255u8, 69u8, 58u8, 44u8)
+			shadowSm: ShadowSpec.New(0.0, 2.0, 5.0, 0.0, Color.Rgba(0u8, 0u8, 0u8, 72u8))
+			shadowMd: ShadowSpec.New(0.0, 6.0, 16.0, 0.0, Color.Rgba(0u8, 0u8, 0u8, 108u8))
+			shadowLg: ShadowSpec.New(0.0, 14.0, 32.0, 0.0, Color.Rgba(0u8, 0u8, 0u8, 144u8))
+			radii: CornerRadii.Default()
+			spacing: SpacingScale.Default()
+			typography: TypographyScale.Default()
+		}
+	}
+
+	/// Acorn Forest emerald preset built on the macOS Native Crisp scale.
+	pub fun AcornForest(dark: Bool) -> DesignTheme {
+		let base = if dark {
+			DesignTheme.MacOsDark()
+		} else {
+			DesignTheme.MacOsLight()
+		}
+		let accent = if dark {
+			Color.Rgb(52u8, 211u8, 153u8)
+		} else {
+			Color.Rgb(5u8, 150u8, 105u8)
+		}
+		base.WithAccent(accent)
+	}
+
+	/// Lin Cyan preset built on the macOS Native Crisp scale.
+	pub fun LinCyan(dark: Bool) -> DesignTheme {
+		let base = if dark {
+			DesignTheme.MacOsDark()
+		} else {
+			DesignTheme.MacOsLight()
+		}
+		let accent = if dark {
+			Color.Rgb(34u8, 211u8, 238u8)
+		} else {
+			Color.Rgb(8u8, 145u8, 178u8)
+		}
+		base.WithAccent(accent)
+	}
+
+	/// Everon Obsidian deep dark preset with high-contrast slate surfaces and indigo accent.
+	pub fun EveronObsidian() -> DesignTheme {
+		var t = DesignTheme.MacOsDark().WithAccent(Color.Rgb(99u8, 102u8, 241u8))
+		t.windowBg = Color.Rgb(17u8, 19u8, 24u8)
+		t.canvasBg = Color.Rgb(17u8, 19u8, 24u8)
+		t.sidebarBg = Color.Rgb(23u8, 25u8, 32u8)
+		t.toolbarBg = Color.Rgb(26u8, 29u8, 37u8)
+		t.rowAlt = Color.Rgb(21u8, 24u8, 31u8)
+		t.surfaceElevated = Color.Rgb(31u8, 35u8, 46u8)
+		t.popoverBg = Color.Rgb(31u8, 35u8, 46u8)
+		t.inputBg = Color.Rgb(14u8, 16u8, 21u8)
+		t
+	}
+
+	/// Returns a copy of this theme with `accent` replaced and derived hover/active/selection/focus shades.
+	pub fun WithAccent(self, c: Color) -> DesignTheme {
+		var t = self
+		t.accent = c
+		t.borderFocused = c
+		t.selectionFocused = c
+		match self.mode {
+			.Light => {
+				t.accentHover = Color.Lerp(c, Color.Black(), 0.14)
+				t.accentActive = Color.Lerp(c, Color.Black(), 0.24)
+				t.accentSubtle = c.WithAlpha(28u8)
+			}
+			.Dark => {
+				t.accentHover = Color.Lerp(c, Color.White(), 0.18)
+				t.accentActive = Color.Lerp(c, Color.Black(), 0.18)
+				t.accentSubtle = c.WithAlpha(44u8)
+			}
+		}
+		t
+	}
+
+	/// Bridges this `DesignTheme` to the immediate-mode `Theme` used by `UiContext`.
+	pub fun ToTheme(self) -> Theme {
+		Theme{
+			background: self.windowBg
+			surface: self.surfaceElevated
+			surfaceAlt: self.rowAlt
+			panelHeader: self.toolbarBg
+			border: self.hairline
+			borderFocused: self.borderFocused
+			text: self.textPrimary
+			textMuted: self.textSecondary
+			accent: self.accent
+			accentHover: self.accentHover
+			accentActive: self.accentActive
+			accentText: self.textOnAccent
+			controlBg: self.controlBg
+			controlHover: self.controlHover
+			controlActive: self.controlActive
+			inputBg: self.inputBg
+			selectionBg: self.selectionFocused
+			success: self.success
+			warning: self.warning
+			danger: self.danger
+			spacing: self.spacing.md
+			padding: self.spacing.lg
+			cornerRadius: self.radii.sm
+			borderWidth: 1.0
+			fontScale: 1
+			itemHeight: self.typography.rowHeight
+			scrollbarWidth: 8.0
+		}
+	}
+}

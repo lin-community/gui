@@ -1,0 +1,367 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestLayoutVStackHStackFlexPaddingAlignAndGrid(t: ^testing.Test) {
+	// 1. SolveFlexSizes (Fixed + Flex + Auto)
+	let specs: List[SizeSpec] = [.Fixed(50.0), .Flex(1.0), .Flex(2.0), .Auto]
+	let autos: List[F64] = [0.0, 0.0, 0.0, 30.0]
+	let sizes = SolveFlexSizes(400.0, 10.0, specs, autos)
+	t.Equal(sizes.Len(), 4)
+	t.Assert(ApproxEq(sizes[0], 50.0, 0.01), "Fixed slot")
+	t.Assert(ApproxEq(sizes[1], 290.0 / 3.0, 0.01), "Flex(1) slot")
+	t.Assert(ApproxEq(sizes[2], 580.0 / 3.0, 0.01), "Flex(2) slot")
+	t.Assert(ApproxEq(sizes[3], 30.0, 0.01), "Auto slot")
+
+	// 2. Padding + VStack Align + Spacer
+	var ls = LayoutStack.New(Rect.New(0.0, 0.0, 300.0, 200.0))
+	ls.BeginPadding(EdgeInsets.All(10.0))
+	ls.BeginVStack(8.0, .Center)
+	let item1 = ls.AllocateRect(100.0, 20.0)
+	ls.Spacer(12.0)
+	let item2 = ls.AllocateRect(60.0, 30.0)
+	let vBounds = ls.End()
+	_ = ls.End()
+
+	t.Assert(ApproxEq(item1.x, 100.0, 0.01) && ApproxEq(item1.y, 10.0, 0.01), "Centered VStack item1")
+	t.Assert(ApproxEq(item1.width, 100.0, 0.01) && ApproxEq(item1.height, 20.0, 0.01), "Item1 size")
+	t.Assert(ApproxEq(item2.x, 120.0, 0.01) && ApproxEq(item2.y, 50.0, 0.01), "Centered VStack item2 after spacer")
+	t.Assert(ApproxEq(vBounds.height, 70.0, 0.01), "VStack content height")
+
+	// 3. HStack with Align.End and FlexHStack
+	ls.Reset(Rect.New(0.0, 0.0, 400.0, 200.0))
+	ls.BeginHStackSized(10.0, .End, 50.0)
+	let h1 = ls.AllocateRect(80.0, 20.0)
+	let h2 = ls.AllocateRect(60.0, 30.0)
+	_ = ls.End()
+	t.Assert(ApproxEq(h1.x, 0.0, 0.01) && ApproxEq(h1.y, 30.0, 0.01), "HStack Align.End item1")
+	t.Assert(ApproxEq(h2.x, 90.0, 0.01) && ApproxEq(h2.y, 20.0, 0.01), "HStack Align.End item2")
+
+	let rowSpecs: List[SizeSpec] = [.Fixed(100.0), .Flex(1.0), .Flex(1.0)]
+	ls.BeginFlexHStack(rowSpecs, 10.0, .Stretch, 40.0)
+	let f0 = ls.AllocateRect(0.0, 0.0)
+	let f1 = ls.AllocateRect(0.0, 0.0)
+	let f2 = ls.AllocateRect(0.0, 0.0)
+	_ = ls.End()
+	t.Assert(
+		ApproxEq(f0.x, 0.0, 0.01) && ApproxEq(f0.width, 100.0, 0.01) && ApproxEq(f0.y, 50.0, 0.01),
+		"FlexHStack slot 0",
+	)
+	t.Assert(ApproxEq(f1.x, 110.0, 0.01) && ApproxEq(f1.width, 140.0, 0.01), "FlexHStack slot 1")
+	t.Assert(ApproxEq(f2.x, 260.0, 0.01) && ApproxEq(f2.width, 140.0, 0.01), "FlexHStack slot 2")
+
+	// 4. Grid (3 columns, 10px colSpacing, 5px rowSpacing, 30px rowHeight)
+	ls.Reset(Rect.New(0.0, 0.0, 320.0, 200.0))
+	ls.BeginGrid(3, 10.0, 5.0, 30.0)
+	let g0 = ls.AllocateRect(0.0, 0.0)
+	let g1 = ls.AllocateRect(0.0, 0.0)
+	let g2 = ls.AllocateRect(0.0, 0.0)
+	let g3 = ls.AllocateRect(0.0, 0.0)
+	let gridBounds = ls.End()
+	t.Assert(ApproxEq(g0.x, 0.0, 0.01) && ApproxEq(g0.y, 0.0, 0.01) && ApproxEq(g0.width, 100.0, 0.01), "Grid cell 0")
+	t.Assert(ApproxEq(g1.x, 110.0, 0.01) && ApproxEq(g1.y, 0.0, 0.01), "Grid cell 1")
+	t.Assert(ApproxEq(g2.x, 220.0, 0.01) && ApproxEq(g2.y, 0.0, 0.01), "Grid cell 2")
+	t.Assert(ApproxEq(g3.x, 0.0, 0.01) && ApproxEq(g3.y, 35.0, 0.01), "Grid cell 3 wraps to row 2")
+	t.Assert(ApproxEq(gridBounds.height, 65.0, 0.01), "Grid total height (2 rows + 1 gap)")
+}
+
+struct CacheSceneOut {
+	label: Rect
+	separator: Rect
+}
+
+fun DrawCacheScene(ui: UiContext, label: String) -> CacheSceneOut {
+	ui.FillBackground()
+	ui.BeginPadding(EdgeInsets.All(8.0))
+	ui.BeginVStackDefault()
+	ui.BeginHStack(0.0, .Start)
+	let labelRect = ui.Label(label)
+	_ = ui.EndLayout()
+	let rowSpecs: List[SizeSpec] = [.Fixed(70.0), .Flex(1.0), .Flex(1.0)]
+	ui.BeginFlexHStack(rowSpecs, 6.0, .Center, 36.0)
+	_ = ui.Button("Run")
+	_ = ui.SliderEx("Volume", 0.5, 0.0, 1.0)
+	_ = ui.EndLayout()
+	ui.BeginGrid(2, 4.0, 4.0, 24.0)
+	_ = ui.Label("A")
+	_ = ui.Label("B")
+	_ = ui.EndLayout()
+	let sep = ui.Separator()
+	_ = ui.EndLayout()
+	_ = ui.EndLayout()
+	CacheSceneOut{ label: labelRect; separator: sep }
+}
+
+@Test
+fun TestLayoutCacheHitAndInvalidation(t: ^testing.Test) {
+	let theme = Theme.Dark()
+	let ui = UiContext.WithTheme(260.0, 180.0, theme)
+
+	ui.BeginFrame(GuiInput.New())
+	let s1 = DrawCacheScene(ui, "Hello")
+	let d1 = ui.EndFrame()
+	t.Assert(ui.LayoutCacheHits() == 0 && ui.LayoutCacheMisses() > 0, "first frame records layout misses")
+
+	ui.BeginFrame(GuiInput.New())
+	let s2 = DrawCacheScene(ui, "Hello")
+	let d2 = ui.EndFrame()
+	t.Assert(ui.LayoutCacheHits() > 0, "unchanged frame hits layout cache")
+	t.Equal(ui.LayoutCacheMisses(), 0)
+	t.Equal(ui.LayoutCacheInvalidations(), 0)
+	t.Assert(
+		ApproxEq(s1.label.x, s2.label.x, 0.001) && ApproxEq(s1.label.y, s2.label.y, 0.001),
+		"cached label rect matches",
+	)
+	t.Assert(
+		ApproxEq(s1.separator.x, s2.separator.x, 0.001) && ApproxEq(s1.separator.width, s2.separator.width, 0.001),
+		"cached separator rect matches",
+	)
+	t.Equal(d1.Len(), d2.Len())
+
+	ui.BeginFrame(GuiInput.New())
+	let s3 = DrawCacheScene(ui, "Hello longer label text")
+	let _d3 = ui.EndFrame()
+	t.Assert(s3.label.width > s2.label.width + 10.0, "longer text reflows label")
+	t.Assert(ui.LayoutCacheInvalidations() >= 1, "text change invalidates layout cache")
+	t.Assert(ui.LayoutCacheMisses() > 0, "text change recomputes layout")
+
+	ui.BeginFrame(GuiInput.New())
+	let s4 = DrawCacheScene(ui, "Hello longer label text")
+	let _d4 = ui.EndFrame()
+	t.Assert(ui.LayoutCacheHits() > 0 && ui.LayoutCacheMisses() == 0, "new text layout is cached")
+	t.Assert(ApproxEq(s3.label.width, s4.label.width, 0.001), "cached reflowed label matches")
+
+	ui.SetTheme(theme.WithSpacing(14.0).WithFontScale(2))
+	t.Assert(ui.IsLayoutCacheDirty(), "layout-affecting theme change marks cache dirty")
+	ui.BeginFrame(GuiInput.New())
+	let s5 = DrawCacheScene(ui, "Hello longer label text")
+	let _d5 = ui.EndFrame()
+	t.Assert(ui.LayoutCacheInvalidations() >= 1, "theme change invalidates cache")
+	t.Assert(ui.LayoutCacheMisses() > 0, "theme change recomputes layout")
+	t.Assert(s5.label.height > s4.label.height, "larger font scale changes label height")
+
+	ui.SetViewport(340.0, 200.0)
+	t.Assert(ui.IsLayoutCacheDirty(), "viewport change marks cache dirty")
+	ui.BeginFrame(GuiInput.New())
+	let s6 = DrawCacheScene(ui, "Hello longer label text")
+	let _d6 = ui.EndFrame()
+	t.Assert(ui.LayoutCacheInvalidations() >= 1, "viewport change invalidates cache")
+	t.Assert(ui.LayoutCacheMisses() > 0, "viewport change recomputes layout")
+	t.Assert(s6.separator.width > s5.separator.width + 50.0, "wider viewport reflows separator")
+
+	ui.BeginFrame(GuiInput.New())
+	let s7 = DrawCacheScene(ui, "Hello longer label text")
+	let _d7 = ui.EndFrame()
+	t.Assert(ui.LayoutCacheHits() > 0 && ui.LayoutCacheMisses() == 0, "resized layout is cached")
+	t.Assert(ApproxEq(s6.separator.width, s7.separator.width, 0.001), "cached resized separator matches")
+}
+
+@Test
+fun TestLayoutCacheReplayStandaloneAndStructureChange(t: ^testing.Test) {
+	var ls = LayoutStack.New(Rect.New(0.0, 0.0, 200.0, 150.0))
+	ls.Reset(Rect.New(0.0, 0.0, 200.0, 150.0))
+	ls.BeginVStack(4.0, .Stretch)
+	let a = ls.AllocateRect(80.0, 20.0)
+	_ = ls.End()
+	t.Assert(ls.CacheMisses() == 3 && ls.CacheHits() == 0, "initial standalone layout misses")
+
+	ls.Reset(Rect.New(0.0, 0.0, 200.0, 150.0))
+	ls.BeginVStack(4.0, .Stretch)
+	let b = ls.AllocateRect(80.0, 20.0)
+	_ = ls.End()
+	t.Equal(ls.CacheHits(), 3)
+	t.Equal(ls.CacheMisses(), 0)
+	t.Equal(ls.CacheInvalidations(), 0)
+	t.Assert(
+		ApproxEq(a.x, b.x, 0.001) && ApproxEq(a.y, b.y, 0.001) && ApproxEq(a.width, b.width, 0.001),
+		"standalone replay matches",
+	)
+
+	ls.InvalidateCache()
+	t.Assert(ls.IsCacheDirty(), "explicit invalidation sets dirty state")
+	ls.Reset(Rect.New(0.0, 0.0, 200.0, 150.0))
+	ls.BeginVStack(4.0, .Stretch)
+	_ = ls.AllocateRect(80.0, 20.0)
+	_ = ls.End()
+	t.Assert(ls.CacheInvalidations() == 1 && ls.CacheMisses() == 3, "explicit invalidation recomputes")
+
+	ls.Reset(Rect.New(0.0, 0.0, 260.0, 150.0))
+	ls.BeginVStack(4.0, .Stretch)
+	let wide = ls.AllocateRect(80.0, 20.0)
+	_ = ls.End()
+	t.Assert(ls.CacheInvalidations() == 1 && ls.CacheMisses() == 3, "root size change invalidates cache")
+	t.Assert(ApproxEq(wide.width, 260.0, 0.001), "root size change recomputes bounds")
+
+	let ui = UiContext.New(220.0, 180.0)
+	ui.BeginFrame(GuiInput.New())
+	ui.BeginVStack(4.0, .Start)
+	_ = ui.Label("A")
+	_ = ui.EndLayout()
+	let tail1 = ui.Label("Tail")
+	let _f1 = ui.EndFrame()
+
+	ui.BeginFrame(GuiInput.New())
+	ui.BeginVStack(4.0, .Start)
+	_ = ui.Label("A")
+	_ = ui.EndLayout()
+	let tail2 = ui.Label("Tail")
+	let _f2 = ui.EndFrame()
+	t.Equal(ui.LayoutCacheMisses(), 0)
+	t.Assert(ApproxEq(tail1.y, tail2.y, 0.001), "unchanged structure replay matches")
+
+	ui.BeginFrame(GuiInput.New())
+	ui.BeginVStack(4.0, .Start)
+	_ = ui.Label("A")
+	_ = ui.Label("Inserted")
+	_ = ui.EndLayout()
+	let tail3 = ui.Label("Tail")
+	let _f3 = ui.EndFrame()
+	t.Assert(ui.LayoutCacheInvalidations() >= 1, "inserted widget invalidates cached tail")
+	t.Assert(ui.LayoutCacheMisses() > 0, "inserted widget recomputes layout")
+	t.Assert(tail3.y > tail2.y, "tail moves down after inserting widget")
+}
+
+@Test
+fun TestLayoutCacheFlexSpecsAndMidFrameInvalidation(t: ^testing.Test) {
+	let root = Rect.New(0.0, 0.0, 200.0, 120.0)
+	var ls = LayoutStack.New(root)
+	let specs: List[SizeSpec] = [.Fixed(60.0), .Flex(1.0)]
+
+	ls.Reset(root)
+	ls.BeginVStack(4.0, .Stretch)
+	ls.BeginFlexHStack(specs, 0.0, .Stretch, 24.0)
+	let a1 = ls.AllocateRect(0.0, 20.0)
+	_ = ls.AllocateRect(0.0, 20.0)
+	_ = ls.End()
+	_ = ls.End()
+	t.Assert(ApproxEq(a1.width, 60.0, 0.001), "initial flex spec width")
+	t.Assert(ls.CacheMisses() > 0 && ls.CacheHits() == 0, "initial flex layout misses")
+
+	specs[0] = .Fixed(90.0)
+	ls.Reset(root)
+	ls.BeginVStack(4.0, .Stretch)
+	ls.BeginFlexHStack(specs, 0.0, .Stretch, 24.0)
+	let a2 = ls.AllocateRect(0.0, 20.0)
+	_ = ls.AllocateRect(0.0, 20.0)
+	_ = ls.End()
+	_ = ls.End()
+	t.Assert(ApproxEq(a2.width, 90.0, 0.001), "changed specs recompute flex width")
+	t.Assert(ls.CacheInvalidations() >= 1, "changed specs invalidate cache")
+
+	ls.Reset(root)
+	ls.BeginVStack(4.0, .Stretch)
+	ls.InvalidateCache()
+	ls.BeginFlexHStack(specs, 0.0, .Stretch, 24.0)
+	let a3 = ls.AllocateRect(0.0, 20.0)
+	_ = ls.AllocateRect(0.0, 20.0)
+	_ = ls.End()
+	_ = ls.End()
+	t.Assert(ApproxEq(a3.width, 90.0, 0.001), "mid-frame invalidation keeps layout stable")
+	t.Equal(ls.CacheHits(), 1)
+	t.Equal(ls.CacheInvalidations(), 1)
+	t.Assert(ls.CacheMisses() > 0, "mid-frame invalidation recomputes tail")
+
+	ls.Reset(root)
+	ls.BeginVStack(4.0, .Stretch)
+	ls.BeginFlexHStack(specs, 0.0, .Stretch, 24.0)
+	let a4 = ls.AllocateRect(0.0, 20.0)
+	_ = ls.AllocateRect(0.0, 20.0)
+	_ = ls.End()
+	_ = ls.End()
+	t.Assert(ApproxEq(a4.width, 90.0, 0.001), "rebuilt frame replays correctly")
+	t.Assert(
+		ls.CacheMisses() == 0 && ls.CacheHits() > 0 && ls.CacheInvalidations() == 0,
+		"frame after repair replays cleanly",
+	)
+}
+
+fun RunLayoutReplayBenchScene(ls: ^LayoutStack, specs: List[SizeSpec]) -> I64 {
+	ls.Reset(Rect.New(0.0, 0.0, 320.0, 240.0))
+	ls.BeginPadding(EdgeInsets.All(8.0))
+	ls.BeginVStack(6.0, .Stretch)
+	ls.BeginHStack(4.0, .Center)
+	let a = ls.AllocateRect(80.0, 20.0)
+	_ = ls.Allocate(.Flex(1.0), 0.0, 20.0)
+	_ = ls.End()
+	ls.BeginFlexHStack(specs, 6.0, .Center, 36.0)
+	_ = ls.AllocateRect(0.0, 18.0)
+	_ = ls.AllocateRect(0.0, 18.0)
+	_ = ls.AllocateRect(0.0, 18.0)
+	_ = ls.End()
+	ls.BeginGrid(2, 4.0, 4.0, 24.0)
+	_ = ls.AllocateRect(0.0, 24.0)
+	_ = ls.AllocateRect(0.0, 24.0)
+	_ = ls.End()
+	ls.Spacer(3.0)
+	let b = ls.Allocate(.Fixed(24.0), 100.0, 24.0)
+	_ = ls.End()
+	_ = ls.End()
+	ls.CacheHits() * 1000 + a.width as I64 * 10 + b.y as I64
+}
+
+@Bench
+fun BenchGuiLayoutReplayCached(b: ^testing.Bench) {
+	let ls = box LayoutStack.New(Rect.New(0.0, 0.0, 320.0, 240.0))
+	let specs: List[SizeSpec] = [.Fixed(70.0), .Flex(1.0), .Flex(1.0)]
+	_ = RunLayoutReplayBenchScene(ls, specs)
+	b.Iter { =>
+		let v = RunLayoutReplayBenchScene(ls, specs)
+		b.Keep(v)
+	}
+}
+
+@Bench
+fun BenchGuiLayoutReplayUncached(b: ^testing.Bench) {
+	let ls = box LayoutStack.New(Rect.New(0.0, 0.0, 320.0, 240.0))
+	let specs: List[SizeSpec] = [.Fixed(70.0), .Flex(1.0), .Flex(1.0)]
+	b.Iter { =>
+		ls.InvalidateCache()
+		let v = RunLayoutReplayBenchScene(ls, specs)
+		b.Keep(v)
+	}
+}
+
+@Test
+fun TestEndFrameIntoAndHashTaggedParity(t: ^testing.Test) {
+	let seed = HashWidgetId(0u64, "root")
+	t.Equal(HashWidgetIdTagged(seed, "btn:", "Apply"), HashWidgetId(seed, "btn:Apply"))
+	t.Equal(HashWidgetIdTagged(0u64, "panel:", "Main"), HashWidgetId(0u64, "panel:Main"))
+	t.Equal(HashWidgetIdTagged(seed, "scroll:", ""), HashWidgetId(seed, "scroll:"))
+
+	let ui1 = UiContext.New(320.0, 240.0)
+	let dl1 = BuildBenchmarkUiScene(ui1)
+
+	let ui2 = UiContext.New(320.0, 240.0)
+	var dst = DrawList.New()
+	dst.FillRect(Rect.New(0.0, 0.0, 10.0, 10.0), Color.Red())
+	ui2.BeginFrame(GuiInput.New().WithMousePos(40.0, 80.0))
+	ui2.FillBackground()
+	ui2.BeginPadding(EdgeInsets.All(8.0))
+	_ = ui2.Panel("Bench Panel", 200.0) { =>
+		_ = ui2.Heading("Benchmark")
+		_ = ui2.ProgressBar(0.5)
+		_ = ui2.Checkbox("Option A", true)
+		_ = ui2.Checkbox("Option B", false)
+		_ = ui2.Slider("Volume", 0.4, 0.0, 1.0)
+		_ = ui2.TextInput("name", "Lin GUI", "Type...")
+		_ = ui2.Button("Apply")
+		_ = ui2.PrimaryButton("Save")
+	}
+	_ = ui2.EndLayout()
+	ui2.EndFrameInto(var dst)
+	t.Equal(dst.Len(), dl1.Len())
+
+	var s1 = SoftwareSurface.NewFilled(320, 240, Theme.Dark().background)
+	var s2 = SoftwareSurface.NewFilled(320, 240, Theme.Dark().background)
+	s1.Render(dl1)
+	s2.Render(dst)
+	let p1 = s1.ToPpmP6()
+	let p2 = s2.ToPpmP6()
+	t.Equal(p1.Len(), p2.Len())
+	var pi = 0
+	for pi < p1.Len() {
+		t.Equal(p1[pi], p2[pi])
+		pi += 1
+	}
+}

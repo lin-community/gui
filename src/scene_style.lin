@@ -1,0 +1,153 @@
+//! GPUI style geometry primitives (`Corners`, `Edges`, `LinearGradient`) shared by `Scene` and `Div`.
+
+/// Per-corner border radii in logical pixels.
+pub struct Corners {
+	pub topLeft: F64 = 0.0
+	pub topRight: F64 = 0.0
+	pub bottomRight: F64 = 0.0
+	pub bottomLeft: F64 = 0.0
+}
+
+def Corners {
+	pub fun Zero() -> Corners {
+		Corners{}
+	}
+
+	pub fun All(r: F64) -> Corners {
+		let v = MaxF64(0.0, r)
+		Corners{
+			topLeft: v
+			topRight: v
+			bottomRight: v
+			bottomLeft: v
+		}
+	}
+
+	pub fun New(topLeft: F64, topRight: F64, bottomRight: F64, bottomLeft: F64) -> Corners {
+		Corners{
+			topLeft: MaxF64(0.0, topLeft)
+			topRight: MaxF64(0.0, topRight)
+			bottomRight: MaxF64(0.0, bottomRight)
+			bottomLeft: MaxF64(0.0, bottomLeft)
+		}
+	}
+
+	pub fun Top(r: F64) -> Corners {
+		let v = MaxF64(0.0, r)
+		Corners{
+			topLeft: v
+			topRight: v
+			bottomRight: 0.0
+			bottomLeft: 0.0
+		}
+	}
+
+	pub fun Bottom(r: F64) -> Corners {
+		let v = MaxF64(0.0, r)
+		Corners{
+			topLeft: 0.0
+			topRight: 0.0
+			bottomRight: v
+			bottomLeft: v
+		}
+	}
+
+	/// Clamps each corner radius to half of the rectangle's shorter dimension.
+	pub fun Clamped(self, width: F64, height: F64) -> Corners {
+		let maxR = MaxF64(0.0, MinF64(width, height) * 0.5)
+		Corners{
+			topLeft: ClampF64(self.topLeft, 0.0, maxR)
+			topRight: ClampF64(self.topRight, 0.0, maxR)
+			bottomRight: ClampF64(self.bottomRight, 0.0, maxR)
+			bottomLeft: ClampF64(self.bottomLeft, 0.0, maxR)
+		}
+	}
+
+	pub fun Max(self) -> F64 {
+		MaxF64(MaxF64(self.topLeft, self.topRight), MaxF64(self.bottomRight, self.bottomLeft))
+	}
+}
+
+/// Per-edge border widths in logical pixels.
+pub struct Edges {
+	pub top: F64 = 0.0
+	pub right: F64 = 0.0
+	pub bottom: F64 = 0.0
+	pub left: F64 = 0.0
+}
+
+def Edges {
+	pub fun Zero() -> Edges {
+		Edges{}
+	}
+
+	pub fun All(w: F64) -> Edges {
+		let v = MaxF64(0.0, w)
+		Edges{
+			top: v
+			right: v
+			bottom: v
+			left: v
+		}
+	}
+
+	pub fun New(top: F64, right: F64, bottom: F64, left: F64) -> Edges {
+		Edges{
+			top: MaxF64(0.0, top)
+			right: MaxF64(0.0, right)
+			bottom: MaxF64(0.0, bottom)
+			left: MaxF64(0.0, left)
+		}
+	}
+
+	pub fun Top(w: F64) -> Edges {
+		Edges{ top: MaxF64(0.0, w) }
+	}
+
+	pub fun Bottom(w: F64) -> Edges {
+		Edges{ bottom: MaxF64(0.0, w) }
+	}
+
+	pub fun Left(w: F64) -> Edges {
+		Edges{ left: MaxF64(0.0, w) }
+	}
+
+	pub fun Right(w: F64) -> Edges {
+		Edges{ right: MaxF64(0.0, w) }
+	}
+
+	pub fun HasAny(self) -> Bool {
+		self.top > 0.0 || self.right > 0.0 || self.bottom > 0.0 || self.left > 0.0
+	}
+}
+
+/// Two-stop linear gradient fill (angle in degrees: `0` = left-to-right, `90` = top-to-bottom).
+pub struct LinearGradient {
+	pub enabled: Bool = false
+	pub startColor: Color = Color.Transparent()
+	pub endColor: Color = Color.Transparent()
+	pub angleDeg: F64 = 90.0
+}
+
+def LinearGradient {
+	pub fun None() -> LinearGradient {
+		LinearGradient{}
+	}
+
+	pub fun New(startColor: Color, endColor: Color, angleDeg: F64) -> LinearGradient {
+		LinearGradient{
+			enabled: true
+			startColor: startColor
+			endColor: endColor
+			angleDeg: angleDeg
+		}
+	}
+
+	pub fun Horizontal(startColor: Color, endColor: Color) -> LinearGradient {
+		LinearGradient.New(startColor, endColor, 0.0)
+	}
+
+	pub fun Vertical(startColor: Color, endColor: Color) -> LinearGradient {
+		LinearGradient.New(startColor, endColor, 90.0)
+	}
+}

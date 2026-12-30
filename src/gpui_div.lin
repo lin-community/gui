@@ -1,0 +1,367 @@
+//! Declarative Tailwind/GPUI-style `Div` fluent builder (`Div.New()`, `.FlexRow()`,
+//! `.FlexCol()`, `.FlexGrow()`, `.ItemsCenter()`, `.JustifyBetween()`, `.Gap()`, `.Bg()`,
+//! `.Rounded()`, `.Border()`, `.Shadow()`, `.HoverBg()`, `.Focusable()`, `.OnClick()`).
+
+/// Main-axis direction of a flex `Div` container.
+pub enum FlexDirection {
+	Row
+	Col
+}
+
+/// Main-axis content justification for a flex `Div`.
+pub enum JustifyContent {
+	Start
+	Center
+	End
+	SpaceBetween
+}
+
+/// Cross-axis item alignment for a flex `Div`.
+pub enum ItemsAlign {
+	Start
+	Center
+	End
+	Stretch
+}
+
+/// Declarative GPUI-style `Div` element builder with fluent Tailwind-inspired setters.
+pub struct Div {
+	pub idName: String = ""
+	pub direction: FlexDirection = .Col
+	pub flexGrow: F64 = 0.0
+	pub itemsAlign: ItemsAlign = .Stretch
+	pub justify: JustifyContent = .Start
+	pub gap: F64 = 0.0
+	pub width: F64 = -1.0
+	pub height: F64 = -1.0
+	pub wFull: Bool = false
+	pub hFull: Bool = false
+	pub minW: F64 = 0.0
+	pub maxW: F64 = -1.0
+	pub minH: F64 = 0.0
+	pub maxH: F64 = -1.0
+	pub padding: EdgeInsets = EdgeInsets.Zero()
+	pub bg: Color = Color.Transparent()
+	pub bgGradient: LinearGradient = LinearGradient.None()
+	pub hoverBg: Color = Color.Transparent()
+	pub hasHoverBg: Bool = false
+	pub activeBg: Color = Color.Transparent()
+	pub hasActiveBg: Bool = false
+	pub cornerRadii: Corners = Corners.Zero()
+	pub borderWidths: Edges = Edges.Zero()
+	pub borderColor: Color = Color.Transparent()
+	pub shadow: ShadowSpec = ShadowSpec.None()
+	pub hasShadow: Bool = false
+	pub clip: Bool = false
+	pub zLayer: I64 = 0
+	pub focusable: Bool = false
+	pub focusContext: String = ""
+	pub text: String = ""
+	pub textColor: Color = Color.Rgb(29u8, 29u8, 31u8)
+	pub textSize: F64 = 13.0
+	pub textAlign: TextSystemAlign = .Left
+	pub children: List[Div] = []
+	pub onClick: ?(() -> Unit) = .None
+}
+
+def Div {
+	pub fun New() -> Div {
+		Div{}
+	}
+
+	pub fun Id(self, id: String) -> Div {
+		var d = self
+		d.idName = id
+		d
+	}
+
+	pub fun FlexRow(self) -> Div {
+		var d = self
+		d.direction = .Row
+		d
+	}
+
+	pub fun FlexCol(self) -> Div {
+		var d = self
+		d.direction = .Col
+		d
+	}
+
+	pub fun FlexGrow(self, grow: F64) -> Div {
+		var d = self
+		d.flexGrow = MaxF64(0.0, grow)
+		d
+	}
+
+	pub fun ItemsStart(self) -> Div {
+		var d = self
+		d.itemsAlign = .Start
+		d
+	}
+
+	pub fun ItemsCenter(self) -> Div {
+		var d = self
+		d.itemsAlign = .Center
+		d
+	}
+
+	pub fun ItemsEnd(self) -> Div {
+		var d = self
+		d.itemsAlign = .End
+		d
+	}
+
+	pub fun ItemsStretch(self) -> Div {
+		var d = self
+		d.itemsAlign = .Stretch
+		d
+	}
+
+	pub fun JustifyStart(self) -> Div {
+		var d = self
+		d.justify = .Start
+		d
+	}
+
+	pub fun JustifyCenter(self) -> Div {
+		var d = self
+		d.justify = .Center
+		d
+	}
+
+	pub fun JustifyEnd(self) -> Div {
+		var d = self
+		d.justify = .End
+		d
+	}
+
+	pub fun JustifyBetween(self) -> Div {
+		var d = self
+		d.justify = .SpaceBetween
+		d
+	}
+
+	pub fun Gap(self, px: F64) -> Div {
+		var d = self
+		d.gap = MaxF64(0.0, px)
+		d
+	}
+
+	pub fun W(self, px: F64) -> Div {
+		var d = self
+		d.width = MaxF64(0.0, px)
+		d.wFull = false
+		d
+	}
+
+	pub fun H(self, px: F64) -> Div {
+		var d = self
+		d.height = MaxF64(0.0, px)
+		d.hFull = false
+		d
+	}
+
+	pub fun WFull(self) -> Div {
+		var d = self
+		d.wFull = true
+		d
+	}
+
+	pub fun HFull(self) -> Div {
+		var d = self
+		d.hFull = true
+		d
+	}
+
+	pub fun MinW(self, px: F64) -> Div {
+		var d = self
+		d.minW = MaxF64(0.0, px)
+		d
+	}
+
+	pub fun MaxW(self, px: F64) -> Div {
+		var d = self
+		d.maxW = MaxF64(0.0, px)
+		d
+	}
+
+	pub fun MinH(self, px: F64) -> Div {
+		var d = self
+		d.minH = MaxF64(0.0, px)
+		d
+	}
+
+	pub fun MaxH(self, px: F64) -> Div {
+		var d = self
+		d.maxH = MaxF64(0.0, px)
+		d
+	}
+
+	pub fun Padding(self, all: F64) -> Div {
+		var d = self
+		d.padding = EdgeInsets.All(MaxF64(0.0, all))
+		d
+	}
+
+	pub fun PaddingInsets(self, insets: EdgeInsets) -> Div {
+		var d = self
+		d.padding = insets
+		d
+	}
+
+	pub fun Px(self, horizontal: F64) -> Div {
+		var d = self
+		let v = MaxF64(0.0, horizontal)
+		d.padding.left = v
+		d.padding.right = v
+		d
+	}
+
+	pub fun Py(self, vertical: F64) -> Div {
+		var d = self
+		let v = MaxF64(0.0, vertical)
+		d.padding.top = v
+		d.padding.bottom = v
+		d
+	}
+
+	pub fun Bg(self, color: Color) -> Div {
+		var d = self
+		d.bg = color
+		d
+	}
+
+	pub fun BgGradient(self, gradient: LinearGradient) -> Div {
+		var d = self
+		d.bgGradient = gradient
+		d
+	}
+
+	pub fun Rounded(self, radius: F64) -> Div {
+		var d = self
+		d.cornerRadii = Corners.All(radius)
+		d
+	}
+
+	pub fun RoundedCorners(self, radii: Corners) -> Div {
+		var d = self
+		d.cornerRadii = radii
+		d
+	}
+
+	pub fun Border(self, width: F64, color: Color) -> Div {
+		var d = self
+		d.borderWidths = Edges.All(width)
+		d.borderColor = color
+		d
+	}
+
+	pub fun BorderB(self, width: F64, color: Color) -> Div {
+		var d = self
+		d.borderWidths.bottom = MaxF64(0.0, width)
+		d.borderColor = color
+		d
+	}
+
+	pub fun Shadow(self, spec: ShadowSpec) -> Div {
+		var d = self
+		d.shadow = spec
+		d.hasShadow = spec.color.a > 0u8
+		d
+	}
+
+	pub fun ShadowSm(self) -> Div {
+		self.Shadow(ShadowSpec.Sm())
+	}
+
+	pub fun ShadowLg(self) -> Div {
+		self.Shadow(ShadowSpec.Lg())
+	}
+
+	pub fun Clip(self) -> Div {
+		var d = self
+		d.clip = true
+		d
+	}
+
+	pub fun ZLayer(self, layer: I64) -> Div {
+		var d = self
+		d.zLayer = layer
+		d
+	}
+
+	pub fun HoverBg(self, color: Color) -> Div {
+		var d = self
+		d.hoverBg = color
+		d.hasHoverBg = true
+		d
+	}
+
+	pub fun ActiveBg(self, color: Color) -> Div {
+		var d = self
+		d.activeBg = color
+		d.hasActiveBg = true
+		d
+	}
+
+	pub fun Focusable(self, context: String) -> Div {
+		var d = self
+		d.focusable = true
+		d.focusContext = context
+		d
+	}
+
+	pub fun Text(self, content: String) -> Div {
+		var d = self
+		d.text = content
+		d
+	}
+
+	pub fun TextColor(self, color: Color) -> Div {
+		var d = self
+		d.textColor = color
+		d
+	}
+
+	pub fun TextSize(self, px: F64) -> Div {
+		var d = self
+		d.textSize = MaxF64(1.0, px)
+		d
+	}
+
+	pub fun TextAlign(self, align: TextSystemAlign) -> Div {
+		var d = self
+		d.textAlign = align
+		d
+	}
+
+	pub fun Child(self, child: Div) -> Div {
+		var d = self
+		let next = List[Div].WithCapacity(self.children.Len() + 1)
+		if self.children.Len() > 0 {
+			next.AppendSlice(self.children.AsSlice())
+		}
+		next.Push(child)
+		d.children = next
+		d
+	}
+
+	pub fun Children(self, kids: List[Div]) -> Div {
+		var d = self
+		let next = List[Div].WithCapacity(self.children.Len() + kids.Len())
+		if self.children.Len() > 0 {
+			next.AppendSlice(self.children.AsSlice())
+		}
+		if kids.Len() > 0 {
+			next.AppendSlice(kids.AsSlice())
+		}
+		d.children = next
+		d
+	}
+
+	pub fun OnClick(self, handler: () -> Unit) -> Div {
+		var d = self
+		d.onClick = .Some(handler)
+		d
+	}
+}

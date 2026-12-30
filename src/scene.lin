@@ -1,0 +1,422 @@
+//! GPUI 6-primitive `Scene` graph (`SceneQuad`, `SceneShadow`, `SceneUnderline`,
+//! `SceneMonochromeSprite`, `ScenePolychromeSprite`, `ScenePath`) with scissor clip stack,
+//! z-layering (`PushLayer`/`PopLayer`), and DoS primitive cap.
+
+/// Hard cap on recorded primitives per `Scene` frame (defends against unbounded memory growth).
+pub const MAX_SCENE_PRIMITIVES: I64 = 131_072
+
+// --- 6 GPUI Primitives ---
+
+/// GPUI Primitive 1: Filled/bordered rounded rectangle with optional linear gradient.
+pub struct SceneQuad {
+	pub bounds: Rect
+	pub clipBounds: Rect = Rect.Zero()
+	pub background: Color = Color.Transparent()
+	pub gradient: LinearGradient = LinearGradient.None()
+	pub borderColor: Color = Color.Transparent()
+	pub borderWidths: Edges = Edges.Zero()
+	pub cornerRadii: Corners = Corners.Zero()
+	pub order: I64 = 0
+	pub layer: I64 = 0
+}
+
+/// GPUI Primitive 2: Analytical SDF soft drop shadow.
+pub struct SceneShadow {
+	pub bounds: Rect
+	pub clipBounds: Rect = Rect.Zero()
+	pub cornerRadii: Corners = Corners.Zero()
+	pub blurRadius: F64 = 4.0
+	pub offset: Vec2 = Vec2.Zero()
+	pub spread: F64 = 0.0
+	pub color: Color = Color.Rgba(0u8, 0u8, 0u8, 32u8)
+	pub order: I64 = 0
+	pub layer: I64 = 0
+}
+
+/// GPUI Primitive 3: Straight or wavy text decoration underline.
+pub struct SceneUnderline {
+	pub bounds: Rect
+	pub clipBounds: Rect = Rect.Zero()
+	pub thickness: F64 = 1.0
+	pub color: Color = Color.Black()
+	pub wavy: Bool = false
+	pub order: I64 = 0
+	pub layer: I64 = 0
+}
+
+/// GPUI Primitive 4: Single-channel alpha-masked glyph or icon sprite from `TextSystem` atlas
+/// (or crisp 5x7 ASCII fallback when `atlasBounds` is empty and `fallbackChar != 0`).
+pub struct SceneMonochromeSprite {
+	pub bounds: Rect
+	pub clipBounds: Rect = Rect.Zero()
+	pub color: Color = Color.Black()
+	pub atlasBounds: Rect = Rect.Zero()
+	pub uv: Rect = Rect.Zero()
+	pub glyphId: U32 = 0u32
+	pub fontIndex: I64 = 0
+	pub fallbackChar: U8 = 0u8
+	pub fallbackScale: I64 = 1
+	pub order: I64 = 0
+	pub layer: I64 = 0
+}
+
+/// GPUI Primitive 5: Full RGBA image/avatar sprite with optional rounded clip and alpha tint.
+pub struct ScenePolychromeSprite {
+	pub bounds: Rect
+	pub clipBounds: Rect = Rect.Zero()
+	pub cornerRadii: Corners = Corners.Zero()
+	pub tint: Color = Color.White()
+	pub textureWidth: I64 = 0
+	pub textureHeight: I64 = 0
+	pub pixels: List[U32] = []
+	pub textureId: U64 = 0u64
+	pub uv: Rect = Rect.New(0.0, 0.0, 1.0, 1.0)
+	pub order: I64 = 0
+	pub layer: I64 = 0
+}
+
+/// GPUI Primitive 6: Anti-aliased vector polyline / polygon path (stroke and/or fill).
+pub struct ScenePath {
+	pub bounds: Rect = Rect.Zero()
+	pub clipBounds: Rect = Rect.Zero()
+	pub points: List[Vec2] = []
+	pub fillColor: Color = Color.Transparent()
+	pub strokeColor: Color = Color.Transparent()
+	pub strokeWidth: F64 = 1.0
+	pub closed: Bool = false
+	pub order: I64 = 0
+	pub layer: I64 = 0
+}
+
+/// Tagged union of all 6 GPUI rendering primitives.
+pub enum ScenePrimitive {
+	Quad(SceneQuad)
+	Shadow(SceneShadow)
+	Underline(SceneUnderline)
+	MonoSprite(SceneMonochromeSprite)
+	PolySprite(ScenePolychromeSprite)
+	Path(ScenePath)
+}
+
+fun PrimitiveLayer(p: ScenePrimitive) -> I64 {
+	match p {
+		.Quad(q) => q.layer
+		.Shadow(s) => s.layer
+		.Underline(u) => u.layer
+		.MonoSprite(m) => m.layer
+		.PolySprite(s) => s.layer
+		.Path(pt) => pt.layer
+	}
+}
+
+fun PrimitiveOrder(p: ScenePrimitive) -> I64 {
+	match p {
+		.Quad(q) => q.order
+		.Shadow(s) => s.order
+		.Underline(u) => u.order
+		.MonoSprite(m) => m.order
+		.PolySprite(s) => s.order
+		.Path(pt) => pt.order
+	}
+}
+
+/// GPUI-style scene graph recording bounded primitives with clip stack and z-layer ordering.
+pub struct Scene {
+	viewport: Rect
+	clipStack: List[Rect]
+	layerStack: List[I64]
+	primitives: List[ScenePrimitive]
+	nextOrder: I64
+	droppedCount: I64
+	hasMultipleLayers: Bool
+}
+
+def Scene {
+	pub fun New(viewport: Rect) -> Scene {
+		Scene{
+			viewport: viewport
+			clipStack: []
+			layerStack: [0]
+			primitives: List[ScenePrimitive].WithCapacity(64)
+			nextOrder: 0
+			droppedCount: 0
+			hasMultipleLayers: false
+		}
+	}
+
+	pub fun Clear(var self) {
+		self.clipStack.Clear()
+		self.layerStack.Clear()
+		self.layerStack.Push(0)
+		self.primitives.Clear()
+		self.nextOrder = 0
+		self.droppedCount = 0
+		self.hasMultipleLayers = false
+	}
+
+	pub fun Reset(var self, viewport: Rect) {
+		self.viewport = viewport
+		self.Clear()
+	}
+
+	pub fun Viewport(self) -> Rect {
+		self.viewport
+	}
+
+	pub fun Len(self) -> I64 {
+		self.primitives.Len()
+	}
+
+	pub fun DroppedCount(self) -> I64 {
+		self.droppedCount
+	}
+
+	pub fun CurrentClip(self) -> Rect {
+		let n = self.clipStack.Len()
+		if n == 0 {
+			self.viewport
+		} else {
+			self.clipStack[n - 1]
+		}
+	}
+
+	pub fun PushClip(var self, rect: Rect) {
+		let eff = self.CurrentClip().Intersect(rect)
+		self.clipStack.Push(eff)
+	}
+
+	pub fun PopClip(var self) {
+		if self.clipStack.Len() > 0 {
+			_ = self.clipStack.Pop()
+		}
+	}
+
+	pub fun ClipDepth(self) -> I64 {
+		self.clipStack.Len()
+	}
+
+	pub fun CurrentLayer(self) -> I64 {
+		let n = self.layerStack.Len()
+		if n == 0 { 0 } else { self.layerStack[n - 1] }
+	}
+
+	/// Pushes a z-index layer (e.g. `10` for popovers, `20` for modals, `30` for tooltips).
+	pub fun PushLayer(var self, zIndex: I64) {
+		if zIndex != 0 {
+			self.hasMultipleLayers = true
+		}
+		self.layerStack.Push(zIndex)
+	}
+
+	pub fun PopLayer(var self) {
+		if self.layerStack.Len() > 1 {
+			_ = self.layerStack.Pop()
+		}
+	}
+
+	pub fun LayerDepth(self) -> I64 {
+		self.layerStack.Len()
+	}
+
+	fun ResolveClip(self, explicit: Rect) -> Rect {
+		let active = self.CurrentClip()
+		if explicit.IsEmpty() {
+			active
+		} else {
+			active.Intersect(explicit)
+		}
+	}
+
+	fun CanPush(var self) -> Bool {
+		if self.primitives.Len() >= MAX_SCENE_PRIMITIVES {
+			self.droppedCount += 1
+			return false
+		}
+		true
+	}
+
+	pub fun InsertQuad(var self, quad: SceneQuad) {
+		if quad.bounds.IsEmpty() {
+			return
+		}
+		let hasFill = quad.gradient.enabled || quad.background.a > 0u8
+		let hasBorder = quad.borderWidths.HasAny() && quad.borderColor.a > 0u8
+		if !hasFill && !hasBorder {
+			return
+		}
+		if !self.CanPush() {
+			return
+		}
+		var q = quad
+		q.clipBounds = self.ResolveClip(quad.clipBounds)
+		q.layer = self.CurrentLayer()
+		q.order = self.nextOrder
+		self.nextOrder += 1
+		self.primitives.Push(ScenePrimitive.Quad(q))
+	}
+
+	pub fun InsertShadow(var self, shadow: SceneShadow) {
+		if shadow.bounds.IsEmpty() || shadow.color.a == 0u8 {
+			return
+		}
+		if !self.CanPush() {
+			return
+		}
+		var s = shadow
+		s.clipBounds = self.ResolveClip(shadow.clipBounds)
+		s.blurRadius = MaxF64(0.0, shadow.blurRadius)
+		s.layer = self.CurrentLayer()
+		s.order = self.nextOrder
+		self.nextOrder += 1
+		self.primitives.Push(ScenePrimitive.Shadow(s))
+	}
+
+	pub fun InsertUnderline(var self, underline: SceneUnderline) {
+		if underline.bounds.IsEmpty() || underline.color.a == 0u8 || !(underline.thickness > 0.0) {
+			return
+		}
+		if !self.CanPush() {
+			return
+		}
+		var u = underline
+		u.clipBounds = self.ResolveClip(underline.clipBounds)
+		u.layer = self.CurrentLayer()
+		u.order = self.nextOrder
+		self.nextOrder += 1
+		self.primitives.Push(ScenePrimitive.Underline(u))
+	}
+
+	pub fun InsertMonochromeSprite(var self, sprite: SceneMonochromeSprite) {
+		if sprite.bounds.IsEmpty() || sprite.color.a == 0u8 {
+			return
+		}
+		if !self.CanPush() {
+			return
+		}
+		var sp = sprite
+		sp.clipBounds = self.ResolveClip(sprite.clipBounds)
+		sp.layer = self.CurrentLayer()
+		sp.order = self.nextOrder
+		self.nextOrder += 1
+		self.primitives.Push(ScenePrimitive.MonoSprite(sp))
+	}
+
+	pub fun InsertPolychromeSprite(var self, sprite: ScenePolychromeSprite) {
+		if sprite.bounds.IsEmpty() || sprite.tint.a == 0u8 {
+			return
+		}
+		if !self.CanPush() {
+			return
+		}
+		var sp = sprite
+		sp.clipBounds = self.ResolveClip(sprite.clipBounds)
+		sp.layer = self.CurrentLayer()
+		sp.order = self.nextOrder
+		self.nextOrder += 1
+		self.primitives.Push(ScenePrimitive.PolySprite(sp))
+	}
+
+	pub fun InsertPath(var self, path: ScenePath) {
+		if path.points.Len() < 2 {
+			return
+		}
+		if path.fillColor.a == 0u8 && (path.strokeColor.a == 0u8 || !(path.strokeWidth > 0.0)) {
+			return
+		}
+		if !self.CanPush() {
+			return
+		}
+		var p = path
+		if p.bounds.IsEmpty() {
+			var minX = path.points[0].x
+			var maxX = minX
+			var minY = path.points[0].y
+			var maxY = minY
+			var i = 1
+			for i < path.points.Len() {
+				let pt = path.points[i]
+				if pt.x < minX {
+					minX = pt.x
+				}
+				if pt.x > maxX {
+					maxX = pt.x
+				}
+				if pt.y < minY {
+					minY = pt.y
+				}
+				if pt.y > maxY {
+					maxY = pt.y
+				}
+				i += 1
+			}
+			let pad = MaxF64(1.0, path.strokeWidth * 0.5 + 1.0)
+			p.bounds = Rect.New(minX - pad, minY - pad, maxX - minX + pad * 2.0, maxY - minY + pad * 2.0)
+		}
+		p.clipBounds = self.ResolveClip(path.clipBounds)
+		p.layer = self.CurrentLayer()
+		p.order = self.nextOrder
+		self.nextOrder += 1
+		self.primitives.Push(ScenePrimitive.Path(p))
+	}
+
+	/// Convenience helper to emit a rounded quad with optional border.
+	pub fun PaintQuad(var self, bounds: Rect, bg: Color, radii: Corners, borderColor: Color, borderWidths: Edges) {
+		self.InsertQuad(SceneQuad{
+			bounds: bounds
+			background: bg
+			borderColor: borderColor
+			borderWidths: borderWidths
+			cornerRadii: radii
+		})
+	}
+
+	/// Convenience helper to emit an analytical drop shadow from `ShadowSpec`.
+	pub fun PaintShadow(var self, bounds: Rect, radii: Corners, spec: ShadowSpec) {
+		if spec.color.a == 0u8 {
+			return
+		}
+		self.InsertShadow(SceneShadow{
+			bounds: bounds
+			cornerRadii: radii
+			blurRadius: spec.blurRadius
+			offset: Vec2.New(spec.offsetX, spec.offsetY)
+			spread: spec.spread
+			color: spec.color
+		})
+	}
+
+	/// Returns all recorded primitives ordered by `(layer, order)`.
+	pub fun OrderedPrimitives(self) -> List[ScenePrimitive] {
+		let n = self.primitives.Len()
+		let out = List[ScenePrimitive].WithCapacity(n)
+		if n == 0 {
+			return out
+		}
+		out.AppendSlice(self.primitives.AsSlice())
+		if !self.hasMultipleLayers {
+			return out
+		}
+		// Stable merge/insertion sort by (layer, order); layers are typically few (0..3).
+		var i = 1
+		for i < n {
+			let cur = out[i]
+			let curL = PrimitiveLayer(cur)
+			let curO = PrimitiveOrder(cur)
+			var j = i - 1
+			for j >= 0 {
+				let prev = out[j]
+				let pl = PrimitiveLayer(prev)
+				let po = PrimitiveOrder(prev)
+				if pl > curL || (pl == curL && po > curO) {
+					out[j + 1] = prev
+					j -= 1
+				} else {
+					break
+				}
+			}
+			out[j + 1] = cur
+			i += 1
+		}
+		out
+	}
+}

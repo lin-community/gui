@@ -9,3 +9,22 @@ rev = "4a194a2e600448cb310175b5582b9b1c74d4d077"
 pkg = "lin-community/draw2d"
 version = "0.2.2"
 registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "font"
+git = "https://github.com/lin-community/font.git"
+requested = "version:>=0.1.8"
+rev = "516d10146a75b1558e752e252f2e74c2bb69f162"
+pkg = "lin-community/font"
+version = "0.1.8"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "text"
+git = "https://github.com/lin-community/text.git"
+requested = "version:>=0.1.4"
+rev = "c9bf89be1de11685201bd01aad8442c96d6fe64f"
+pkg = "lin-community/text"
+version = "0.1.4"
+registry = "https://linlang-dev.github.io/packages"
+deps = ["font"]

@@ -1,0 +1,395 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun PushBeU16(dst: List[U8], v: I64) {
+	let u = v & 0xFFFF
+	dst.Push(((u >> 8) & 255) as U8)
+	dst.Push((u & 255) as U8)
+}
+
+fun PushBeI16(dst: List[U8], v: I64) {
+	PushBeU16(dst, if v < 0 { v + 65536 } else { v })
+}
+
+fun PushBeU32(dst: List[U8], v: I64) {
+	dst.Push(((v >> 24) & 255) as U8)
+	dst.Push(((v >> 16) & 255) as U8)
+	dst.Push(((v >> 8) & 255) as U8)
+	dst.Push((v & 255) as U8)
+}
+
+fun PushTag4(dst: List[U8], tag: String) {
+	var i = 0
+	for i < 4 {
+		dst.Push(tag.ByteAt(i))
+		i += 1
+	}
+}
+
+/// Builds a minimal valid TrueType font mapping ASCII 'A' (65) -> filled square glyph 1.
+fun BuildTestTtfBytes() -> List[U8] {
+	let glyph0: List[U8] = []
+	let glyph1: List[U8] = []
+	// Simple square glyph [100..500, 0..700]
+	PushBeI16(glyph1, 1)
+	PushBeI16(glyph1, 100)
+	PushBeI16(glyph1, 0)
+	PushBeI16(glyph1, 500)
+	PushBeI16(glyph1, 700)
+	PushBeU16(glyph1, 3)
+	PushBeU16(glyph1, 0)
+	var k = 0
+	for k < 4 {
+		glyph1.Push(1u8)
+		k += 1
+	}
+	PushBeI16(glyph1, 100)
+	PushBeI16(glyph1, 400)
+	PushBeI16(glyph1, 0)
+	PushBeI16(glyph1, -400)
+	PushBeI16(glyph1, 0)
+	PushBeI16(glyph1, 0)
+	PushBeI16(glyph1, 700)
+	PushBeI16(glyph1, 0)
+
+	let head: List[U8] = []
+	PushBeU32(head, 0x00010000)
+	PushBeU32(head, 0x00010000)
+	PushBeU32(head, 0)
+	PushBeU32(head, 0x5F0F3CF5)
+	PushBeU16(head, 0)
+	PushBeU16(head, 1000)
+	k = 0
+	for k < 16 {
+		head.Push(0u8)
+		k += 1
+	}
+	PushBeI16(head, 0)
+	PushBeI16(head, 0)
+	PushBeI16(head, 1000)
+	PushBeI16(head, 1000)
+	PushBeU16(head, 0)
+	PushBeU16(head, 8)
+	PushBeI16(head, 2)
+	PushBeI16(head, 1)
+	PushBeI16(head, 0)
+
+	let hhea: List[U8] = []
+	PushBeU32(hhea, 0x00010000)
+	PushBeI16(hhea, 800)
+	PushBeI16(hhea, -200)
+	PushBeI16(hhea, 0)
+	PushBeU16(hhea, 600)
+	PushBeI16(hhea, 0)
+	PushBeI16(hhea, 0)
+	PushBeI16(hhea, 600)
+	PushBeI16(hhea, 1)
+	PushBeI16(hhea, 0)
+	PushBeI16(hhea, 0)
+	k = 0
+	for k < 5 {
+		PushBeI16(hhea, 0)
+		k += 1
+	}
+	PushBeU16(hhea, 2)
+
+	let maxp: List[U8] = []
+	PushBeU32(maxp, 0x00010000)
+	PushBeU16(maxp, 2)
+	k = 0
+	for k < 26 {
+		maxp.Push(0u8)
+		k += 1
+	}
+
+	let hmtx: List[U8] = []
+	PushBeU16(hmtx, 600)
+	PushBeI16(hmtx, 0)
+	PushBeU16(hmtx, 600)
+	PushBeI16(hmtx, 0)
+
+	let loca: List[U8] = []
+	let glyf: List[U8] = []
+	PushBeU32(loca, 0)
+	PushBeU32(loca, glyph0.Len())
+	glyf.AppendSlice(glyph1.AsSlice())
+	PushBeU32(loca, glyf.Len())
+
+	let cmap: List[U8] = []
+	PushBeU16(cmap, 0)
+	PushBeU16(cmap, 1)
+	PushBeU16(cmap, 3)
+	PushBeU16(cmap, 1)
+	PushBeU32(cmap, 12)
+	PushBeU16(cmap, 4)
+	PushBeU16(cmap, 32)
+	PushBeU16(cmap, 0)
+	PushBeU16(cmap, 4)
+	PushBeU16(cmap, 4)
+	PushBeU16(cmap, 1)
+	PushBeU16(cmap, 0)
+	PushBeU16(cmap, 65)
+	PushBeU16(cmap, 0xFFFF)
+	PushBeU16(cmap, 0)
+	PushBeU16(cmap, 65)
+	PushBeU16(cmap, 0xFFFF)
+	PushBeI16(cmap, -64)
+	PushBeI16(cmap, 1)
+	PushBeU16(cmap, 0)
+	PushBeU16(cmap, 0)
+
+	let tags: List[String] = ["cmap", "glyf", "head", "hhea", "hmtx", "loca", "maxp"]
+	let blobs: List[List[U8]] = [cmap, glyf, head, hhea, hmtx, loca, maxp]
+	let out: List[U8] = []
+	PushBeU32(out, 0x00010000)
+	PushBeU16(out, tags.Len())
+	PushBeU16(out, 0)
+	PushBeU16(out, 0)
+	PushBeU16(out, 0)
+	var dataOff = 12 + tags.Len() * 16
+	var i = 0
+	for i < tags.Len() {
+		PushTag4(out, tags[i])
+		PushBeU32(out, 0)
+		PushBeU32(out, dataOff)
+		PushBeU32(out, blobs[i].Len())
+		dataOff += (blobs[i].Len() + 3) / 4 * 4
+		i += 1
+	}
+	i = 0
+	for i < blobs.Len() {
+		out.AppendSlice(blobs[i].AsSlice())
+		for out.Len() % 4 != 0 {
+			out.Push(0u8)
+		}
+		i += 1
+	}
+	out
+}
+
+@Test
+fun TestMacOsDesignThemePresetsAndTokens(t: ^testing.Test) {
+	let defTheme = DesignTheme.Default()
+	let light = DesignTheme.MacOsLight()
+	t.Assert(defTheme.mode == .Light, "Default theme must be MacOsLight")
+	t.Assert(defTheme.sidebarBg == Color.Rgb(245u8, 245u8, 247u8), "sidebarBg #F5F5F7")
+	t.Assert(light.canvasBg == Color.Rgb(255u8, 255u8, 255u8), "canvasBg #FFFFFF")
+	t.Assert(light.rowAlt == Color.Rgb(249u8, 250u8, 251u8), "rowAlt #F9FAFB")
+	t.Assert(light.textPrimary == Color.Rgb(29u8, 29u8, 31u8), "textPrimary #1D1D1F")
+	t.Assert(light.textSecondary == Color.Rgb(110u8, 110u8, 115u8), "textSecondary #6E6E73")
+	t.Assert(light.accent == Color.Rgb(0u8, 122u8, 255u8), "accent #007AFF")
+	t.Assert(light.accentHover == Color.Rgb(0u8, 102u8, 214u8), "accentHover #0066D6")
+	t.Assert(light.selectionFocused == Color.Rgb(0u8, 122u8, 255u8), "selectionFocused #007AFF")
+	t.Assert(light.selectionUnfocused == Color.Rgb(229u8, 229u8, 234u8), "selectionUnfocused #E5E5EA")
+	t.Assert(light.success == Color.Rgb(40u8, 205u8, 65u8), "success #28CD41")
+	t.Assert(light.warning == Color.Rgb(255u8, 159u8, 10u8), "warning #FF9F0A")
+	t.Assert(light.danger == Color.Rgb(255u8, 59u8, 48u8), "danger #FF3B30")
+	t.Assert(light.hairline.a == 20u8, "light hairline alpha ~0.08")
+	t.Assert(ApproxEq(light.radii.sm, 6.0, 0.001) && ApproxEq(light.typography.body, 13.0, 0.001), "scales")
+	t.Assert(ApproxEq(light.typography.toolbarHeight, 40.0, 0.001) && ApproxEq(light.typography.rowHeight, 28.0, 0.001))
+
+	let dark = DesignTheme.MacOsDark()
+	t.Assert(dark.mode == .Dark, "MacOsDark mode")
+	t.Assert(dark.windowBg == Color.Rgb(30u8, 30u8, 30u8), "dark windowBg #1E1E1E")
+	t.Assert(dark.sidebarBg == Color.Rgb(37u8, 37u8, 39u8), "dark sidebarBg #252527")
+	t.Assert(dark.surfaceElevated == Color.Rgb(44u8, 44u8, 46u8), "dark surfaceElevated #2C2C2E")
+	t.Assert(dark.textPrimary == Color.Rgb(245u8, 245u8, 247u8), "dark textPrimary #F5F5F7")
+	t.Assert(dark.accent == Color.Rgb(10u8, 132u8, 255u8), "dark accent #0A84FF")
+	t.Assert(dark.selectionUnfocused == Color.Rgb(58u8, 58u8, 60u8), "dark selectionUnfocused #3A3A3C")
+
+	let acorn = DesignTheme.AcornForest(false)
+	let cyan = DesignTheme.LinCyan(true)
+	let obs = DesignTheme.EveronObsidian()
+	let custom = light.WithAccent(Color.Rgb(255u8, 45u8, 85u8))
+	t.Assert(acorn.accent != light.accent && cyan.mode == .Dark && obs.windowBg.r < 25u8)
+	t.Assert(custom.accent == Color.Rgb(255u8, 45u8, 85u8) && custom.borderFocused == custom.accent)
+
+	// Legacy Theme additive presets remain valid
+	let legacyL = Theme.MacOsLight()
+	let legacyD = Theme.MacOsDark()
+	t.Assert(legacyL.accent == light.accent && legacyD.accent == dark.accent)
+	let bridged = light.ToTheme()
+	t.Assert(bridged.accent == light.accent && ApproxEq(bridged.itemHeight, 28.0, 0.001))
+}
+
+@Test
+fun TestSceneSixPrimitivesSdfAndDirtyRectEquivalence(t: ^testing.Test) {
+	let vp = Rect.New(0.0, 0.0, 160.0, 120.0)
+	var scene = Scene.New(vp)
+	let bg = Color.Rgb(245u8, 245u8, 247u8)
+
+	// 1. Shadow + 2. Quad (per-corner radii, border, gradient)
+	scene.PaintShadow(Rect.New(16.0, 16.0, 60.0, 40.0), Corners.All(8.0), ShadowSpec.Md())
+	scene.InsertQuad(SceneQuad{
+		bounds: Rect.New(16.0, 16.0, 60.0, 40.0)
+		gradient: LinearGradient.Horizontal(Color.Rgb(0u8, 122u8, 255u8), Color.Rgb(88u8, 86u8, 214u8))
+		borderColor: Color.Rgb(29u8, 29u8, 31u8)
+		borderWidths: Edges.All(2.0)
+		cornerRadii: Corners.New(10.0, 6.0, 10.0, 6.0)
+	})
+
+	// 3. Underlines (straight + wavy)
+	scene.InsertUnderline(SceneUnderline{
+		bounds: Rect.New(16.0, 68.0, 60.0, 4.0)
+		thickness: 2.0
+		color: Color.Rgb(0u8, 122u8, 255u8)
+		wavy: false
+	})
+	scene.InsertUnderline(SceneUnderline{
+		bounds: Rect.New(16.0, 78.0, 60.0, 6.0)
+		thickness: 1.5
+		color: Color.Rgb(255u8, 59u8, 48u8)
+		wavy: true
+	})
+
+	// 4. Monochrome sprite (5x7 fallback)
+	scene.InsertMonochromeSprite(SceneMonochromeSprite{
+		bounds: Rect.New(90.0, 16.0, 10.0, 14.0)
+		color: Color.Rgb(29u8, 29u8, 31u8)
+		fallbackChar: b'A'
+		fallbackScale: 2
+	})
+
+	// 5. Polychrome sprite (2x2 RGBA icon with rounded clip & alpha tint)
+	let tex: List[U32] = [
+		Color.Red().ToU32(), Color.Green().ToU32(), Color.Blue().ToU32(), Color.Yellow().ToU32(),
+	]
+	scene.InsertPolychromeSprite(ScenePolychromeSprite{
+		bounds: Rect.New(92.0, 40.0, 24.0, 24.0)
+		cornerRadii: Corners.All(4.0)
+		tint: Color.Rgba(255u8, 255u8, 255u8, 220u8)
+		textureWidth: 2
+		textureHeight: 2
+		pixels: tex
+		textureId: 42u64
+	})
+
+	// 6. Anti-aliased Path (filled + stroked triangle)
+	let tri: List[Vec2] = [Vec2.New(100.0, 96.0), Vec2.New(132.0, 72.0), Vec2.New(144.0, 104.0)]
+	scene.InsertPath(ScenePath{
+		points: tri
+		fillColor: Color.Rgba(40u8, 205u8, 65u8, 200u8)
+		strokeColor: Color.Rgb(29u8, 29u8, 31u8)
+		strokeWidth: 2.0
+		closed: true
+	})
+
+	// Layering test: modal layer 10 draws after layer 0 even if inserted earlier
+	scene.PushLayer(10)
+	scene.PaintQuad(
+		Rect.New(130.0, 10.0, 20.0, 20.0),
+		Color.Rgb(255u8, 59u8, 48u8),
+		Corners.All(4.0),
+		Color.Transparent(),
+		Edges.Zero(),
+	)
+	scene.PopLayer()
+	t.Equal(scene.LayerDepth(), 1)
+	t.Equal(scene.Len(), 8)
+
+	let renderer = SceneSoftwareRenderer.New()
+	var fullSurf = SoftwareSurface.NewFilled(160, 120, bg)
+	renderer.RenderScene(scene, .None, var fullSurf)
+
+	// Verify shadow softened exterior below the card, gradient shifts left->right, poly sprite & path drew
+	t.Assert(fullSurf.GetPixel(46, 59) != bg, "Analytical drop shadow darkens below card")
+	t.Assert(fullSurf.GetPixel(24, 36).b != fullSurf.GetPixel(68, 36).r, "Linear gradient varies across quad")
+	t.Assert(fullSurf.GetPixel(98, 46) != bg, "Polychrome sprite rendered")
+	t.Assert(fullSurf.GetPixel(126, 92) != bg, "Filled vector path rendered")
+	t.Assert(fullSurf.GetPixel(140, 20) == Color.Rgb(255u8, 59u8, 48u8), "Z-layer 10 modal quad rendered")
+
+	// Dirty-rect rendering must match full rendering pixel-for-pixel inside dirtyRect
+	let dirty = Rect.New(10.0, 10.0, 74.0, 80.0)
+	var dirtySurf = SoftwareSurface.NewFilled(160, 120, Color.Black())
+	let redrawnArea = renderer.RenderSceneDirty(scene, .None, bg, dirty, var dirtySurf)
+	t.Equal(redrawnArea, 74 * 80)
+	// Outside dirty remains untouched black
+	t.Assert(dirtySurf.GetPixel(140, 20) == Color.Black(), "Outside dirty rect untouched")
+	var y = 10
+	for y < 90 {
+		var x = 10
+		for x < 84 {
+			t.Equal(dirtySurf.GetPixelU32(x, y), fullSurf.GetPixelU32(x, y))
+			x += 1
+		}
+		y += 1
+	}
+}
+
+@Test
+fun TestSceneGpuEncoderAndWgslShaders(t: ^testing.Test) {
+	t.Assert(QUAD_SHADOW_WGSL.Len() > 400, "QUAD_SHADOW_WGSL present")
+	t.Assert(SPRITE_ATLAS_WGSL.Len() > 300, "SPRITE_ATLAS_WGSL present")
+
+	var scene = Scene.New(Rect.New(0.0, 0.0, 400.0, 300.0))
+	scene.PaintShadow(Rect.New(10.0, 10.0, 100.0, 40.0), Corners.All(6.0), ShadowSpec.Sm())
+	scene.PaintQuad(Rect.New(10.0, 10.0, 100.0, 40.0), Color.White(), Corners.All(6.0), Color.Gray(), Edges.All(1.0))
+	scene.PaintQuad(
+		Rect.New(120.0, 10.0, 100.0, 40.0),
+		Color.Blue(),
+		Corners.All(6.0),
+		Color.Transparent(),
+		Edges.Zero(),
+	)
+	scene.PushClip(Rect.New(0.0, 60.0, 200.0, 100.0))
+	scene.InsertMonochromeSprite(SceneMonochromeSprite{
+		bounds: Rect.New(12.0, 70.0, 8.0, 12.0)
+		color: Color.Black()
+		uv: Rect.New(0.0, 0.0, 0.1, 0.1)
+	})
+	scene.PopClip()
+
+	let enc = SceneGpuEncoder.New()
+	let gpu = enc.Encode(scene)
+	t.Equal(gpu.shadows.Len(), 1)
+	t.Equal(gpu.quads.Len(), 2)
+	t.Equal(gpu.sprites.Len(), 1)
+	// Shadow batch (1) + merged Quads batch (2) + clipped MonoSprite batch (1) = 3 batches
+	t.Equal(gpu.batches.Len(), 3)
+	t.Equal(gpu.batches[1].instanceCount, 2)
+	t.Equal(gpu.droppedPrimitives, 0)
+}
+
+@Test
+fun TestTextSystemFallbackCjkAndRealTrueTypeAtlas(t: ^testing.Test) {
+	// 1. Zero-asset fallback: ASCII + CJK measurement, wrapping, truncation
+	let fallbackTs = TextSystem.New()
+	t.Assert(!fallbackTs.HasFonts(), "Starts empty")
+	let cjkSize = fallbackTs.MeasureTextPx("你好世界", TextRunStyle.Default().WithSize(13.0))
+	let asciiSize = fallbackTs.MeasureTextPx("Hi", TextRunStyle.Default().WithSize(13.0))
+	t.Assert(cjkSize.x > asciiSize.x, "Wide CJK characters measure wider than ASCII")
+
+	let wrapped = fallbackTs.MeasureTextPx("Hello World Lin GUI", TextRunStyle.Default().WithWrap(40.0))
+	t.Assert(wrapped.y > asciiSize.y, "Wrapping increases measured height")
+
+	let truncStyle = TextRunStyle.Default().WithWrap(40.0).WithEllipsis(1)
+	let truncSize = fallbackTs.MeasureTextPx("VeryLongUnbrokenLineOfText", truncStyle)
+	t.Assert(truncSize.y <= asciiSize.y + 1.0, "Single-line ellipsis clamps height to 1 line")
+
+	var sceneFb = Scene.New(Rect.New(0.0, 0.0, 200.0, 60.0))
+	_ = fallbackTs.PaintTextToScene(var sceneFb, Vec2.New(4.0, 4.0), "Hi 你好", TextRunStyle.Default())
+	t.Assert(sceneFb.Len() >= 4, "Fallback paints sprites for ASCII + CJK")
+
+	// 2. Real TrueType font loading + Skyline GlyphAtlas + SceneSoftwareRenderer blitting
+	let ts = TextSystem.WithAtlasSize(256, 256)
+	t.Assert(ts.AddFontBytes(BuildTestTtfBytes()), "Synthetic TTF parses and registers cleanly")
+	t.Assert(ts.HasFonts() && ts.FontCount() == 1, "Font count updated")
+
+	let ttfMetrics = ts.MeasureTextPx("AA", TextRunStyle.Default().WithSize(20.0))
+	t.Assert(ttfMetrics.x > 10.0 && ttfMetrics.y > 10.0, "TrueType metrics measured")
+
+	var sceneTtf = Scene.New(Rect.New(0.0, 0.0, 120.0, 60.0))
+	_ = ts.PaintTextToScene(
+		var sceneTtf,
+		Vec2.New(8.0, 8.0),
+		"AA",
+		TextRunStyle.Default().WithSize(20.0).WithColor(Color.Black()),
+	)
+	t.Equal(sceneTtf.Len(), 2)
+	t.Assert(ts.AtlasGlyphCount() >= 1, "Skyline GlyphAtlas cached rasterized glyph")
+
+	var surf = SoftwareSurface.NewFilled(120, 60, Color.White())
+	SceneSoftwareRenderer.New().RenderScene(sceneTtf, .Some(ts), var surf)
+	t.Assert(surf.CountNonBackgroundPixels(Color.White()) > 30, "TrueType glyph atlas blitted pixels onto surface")
+}

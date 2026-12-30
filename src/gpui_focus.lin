@@ -1,0 +1,491 @@
+//! GPUI hierarchical focus management (`FocusHandle`, `FocusTree`), keystroke/keymap
+//! action lookup (`Keystroke`, `KeyBinding`, `Keymap`), and two-phase Capture -> Bubble
+//! event/action dispatch with `StopPropagation` and Tab/Shift-Tab traversal.
+
+/// Stable handle identifying a focusable node in a `FocusTree`.
+pub struct FocusHandle {
+	pub id: U64
+}
+
+def FocusHandle {
+	pub fun Null() -> FocusHandle {
+		FocusHandle{ id: 0u64 }
+	}
+
+	pub fun New(id: U64) -> FocusHandle {
+		FocusHandle{ id: id }
+	}
+
+	pub fun IsValid(self) -> Bool {
+		self.id != 0u64
+	}
+}
+
+def FocusHandle: Eq {
+	pub fun Eq(self, other: FocusHandle) -> Bool {
+		self.id == other.id
+	}
+}
+
+def FocusHandle: Hash {
+	pub fun Hash(self) -> U64 {
+		self.id
+	}
+}
+
+/// Normalized keyboard chord (`key` plus `cmd`/`ctrl`/`shift`/`alt` modifiers).
+pub struct Keystroke {
+	pub key: String
+	pub cmd: Bool = false
+	pub ctrl: Bool = false
+	pub shift: Bool = false
+	pub alt: Bool = false
+}
+
+fun NormalizeKeyName(k: String) -> String {
+	let bs = k.Bytes()
+	let n = bs.Len()
+	let out: List[U8] = List[U8].WithCapacity(n)
+	var i = 0
+	for i < n {
+		let b = bs[i]
+		if b >= b'A' && b <= b'Z' {
+			out.Push(b + 32u8)
+		} else {
+			out.Push(b)
+		}
+		i += 1
+	}
+	String.FromBytes(out.AsSlice())
+}
+
+def Keystroke {
+	pub fun New(key: String) -> Keystroke {
+		Keystroke{ key: NormalizeKeyName(key) }
+	}
+
+	pub fun Cmd(key: String) -> Keystroke {
+		Keystroke{ key: NormalizeKeyName(key); cmd: true }
+	}
+
+	pub fun Ctrl(key: String) -> Keystroke {
+		Keystroke{ key: NormalizeKeyName(key); ctrl: true }
+	}
+
+	pub fun WithMods(key: String, cmd: Bool, ctrl: Bool, shift: Bool, alt: Bool) -> Keystroke {
+		Keystroke{
+			key: NormalizeKeyName(key)
+			cmd: cmd
+			ctrl: ctrl
+			shift: shift
+			alt: alt
+		}
+	}
+
+	/// Converts a `KeyEvent` into a normalized `Keystroke`.
+	pub fun FromKeyEvent(ev: KeyEvent) -> Keystroke {
+		let name = match ev.key {
+			.None => ""
+			.Tab => "tab"
+			.Enter => "enter"
+			.Space => "space"
+			.Escape => "escape"
+			.Backspace => "backspace"
+			.Delete => "delete"
+			.Left => "left"
+			.Right => "right"
+			.Up => "up"
+			.Down => "down"
+			.Home => "home"
+			.End => "end"
+		}
+		Keystroke{
+			key: name
+			cmd: false
+			ctrl: ev.ctrl
+			shift: ev.shift
+			alt: ev.alt
+		}
+	}
+
+	pub fun Matches(self, other: Keystroke) -> Bool {
+		self.key == other.key && self.cmd == other.cmd && self.ctrl == other.ctrl &&
+			self.shift == other.shift && self.alt == other.alt
+	}
+}
+
+def Keystroke: Eq {
+	pub fun Eq(self, other: Keystroke) -> Bool {
+		self.Matches(other)
+	}
+}
+
+/// Binding mapping a `Keystroke` within an optional context to an `ActionId`.
+pub struct KeyBinding {
+	pub context: String
+	pub keystroke: Keystroke
+	pub action: ActionId
+}
+
+/// Context-aware keymap resolving `Keystroke` inputs to `ActionId`s.
+pub struct Keymap {
+	bindings: List[KeyBinding]
+}
+
+def Keymap {
+	pub fun New() -> Keymap {
+		Keymap{ bindings: [] }
+	}
+
+	pub fun Clear(var self) {
+		self.bindings.Clear()
+	}
+
+	pub fun Len(self) -> I64 {
+		self.bindings.Len()
+	}
+
+	/// Binds `keystroke` to `action` when `context` is active (`""` matches globally).
+	pub fun Bind(var self, context: String, keystroke: Keystroke, action: ActionId) {
+		self.bindings.Push(KeyBinding{ context: context; keystroke: keystroke; action: action })
+	}
+
+	/// Binds `keystroke` globally (active regardless of focus context).
+	pub fun BindGlobal(var self, keystroke: Keystroke, action: ActionId) {
+		self.Bind("", keystroke, action)
+	}
+
+	/// Resolves `keystroke` against `activeContexts` ordered innermost-first (focused -> root).
+	/// Innermost matching context takes precedence over outer contexts and global bindings.
+	pub fun Lookup(self, keystroke: Keystroke, activeContexts: List[String]) -> ?ActionId {
+		var ci = 0
+		for ci < activeContexts.Len() {
+			let ctx = activeContexts[ci]
+			if ctx.Len() > 0 {
+				var bi = self.bindings.Len() - 1
+				for bi >= 0 {
+					let b = self.bindings[bi]
+					if b.context == ctx && b.keystroke.Matches(keystroke) {
+						return .Some(b.action)
+					}
+					bi -= 1
+				}
+			}
+			ci += 1
+		}
+		var bi = self.bindings.Len() - 1
+		for bi >= 0 {
+			let b = self.bindings[bi]
+			if b.context.Len() == 0 && b.keystroke.Matches(keystroke) {
+				return .Some(b.action)
+			}
+			bi -= 1
+		}
+		.None
+	}
+}
+
+/// Phase of two-phase GPUI action/event propagation.
+pub enum DispatchPhase {
+	Capture
+	Bubble
+}
+
+/// Mutable propagation context passed to Capture and Bubble listeners.
+pub struct DispatchContext {
+	pub phase: DispatchPhase
+	pub target: FocusHandle
+	pub current: FocusHandle
+	pub action: ActionId
+	stopped: Bool = false
+	handled: Bool = false
+}
+
+def DispatchContext {
+	pub fun StopPropagation(var self) {
+		self.stopped = true
+	}
+
+	pub fun MarkHandled(var self) {
+		self.handled = true
+	}
+
+	pub fun IsStopped(self) -> Bool {
+		self.stopped
+	}
+
+	pub fun IsHandled(self) -> Bool {
+		self.handled
+	}
+}
+
+/// One node in the hierarchical `FocusTree`.
+pub struct FocusNode {
+	pub handle: FocusHandle
+	pub parent: ?FocusHandle
+	pub context: String
+	pub tabStop: Bool
+}
+
+/// Hierarchical focus tree supporting Tab/Shift-Tab traversal and Capture -> Bubble dispatch.
+pub struct FocusTree {
+	nodes: List[FocusNode]
+	indexById: Map[U64, I64]
+	tabOrder: List[FocusHandle]
+	focused: ?FocusHandle
+	nextId: U64
+}
+
+def FocusTree {
+	pub fun New() -> FocusTree {
+		FocusTree{
+			nodes: []
+			indexById: Map.New()
+			tabOrder: []
+			focused: .None
+			nextId: 1u64
+		}
+	}
+
+	/// Clears registered focus nodes for a new frame while preserving the currently focused handle.
+	pub fun ResetFrame(var self) {
+		self.nodes.Clear()
+		self.indexById = Map.New()
+		self.tabOrder.Clear()
+	}
+
+	/// Clears all nodes and resets focus state.
+	pub fun Clear(var self) {
+		self.ResetFrame()
+		self.focused = .None
+	}
+
+	/// Registers a new focus node with an auto-generated handle.
+	pub fun Register(var self, parent: ?FocusHandle, context: String, tabStop: Bool) -> FocusHandle {
+		let id = self.nextId
+		self.nextId += 1u64
+		self.RegisterWithId(id, parent, context, tabStop)
+	}
+
+	/// Registers (or updates) a focus node with a deterministic `id`.
+	pub fun RegisterWithId(var self, id: U64, parent: ?FocusHandle, context: String, tabStop: Bool) -> FocusHandle {
+		let safeId = if id == 0u64 { 1u64 } else { id }
+		let handle = FocusHandle.New(safeId)
+		match self.indexById.Get(safeId) {
+			.Some(idx) => {
+				self.nodes[idx] = FocusNode{
+					handle: handle
+					parent: parent
+					context: context
+					tabStop: tabStop
+				}
+				return handle
+			}
+			.None => {}
+		}
+		let idx = self.nodes.Len()
+		self.nodes.Push(FocusNode{
+			handle: handle
+			parent: parent
+			context: context
+			tabStop: tabStop
+		})
+		self.indexById.Set(safeId, idx)
+		if tabStop {
+			self.tabOrder.Push(handle)
+		}
+		handle
+	}
+
+	pub fun Contains(self, handle: FocusHandle) -> Bool {
+		match self.indexById.Get(handle.id) {
+			.Some(_) => true
+			.None => false
+		}
+	}
+
+	pub fun Focus(var self, handle: FocusHandle) -> Bool {
+		if !handle.IsValid() || !self.Contains(handle) {
+			return false
+		}
+		self.focused = .Some(handle)
+		true
+	}
+
+	pub fun Blur(var self) {
+		self.focused = .None
+	}
+
+	pub fun Focused(self) -> ?FocusHandle {
+		self.focused
+	}
+
+	pub fun IsFocused(self, handle: FocusHandle) -> Bool {
+		match self.focused {
+			.Some(f) => f.id == handle.id
+			.None => false
+		}
+	}
+
+	/// Advances focus forward to the next `tabStop` node (wrapping around).
+	pub fun FocusNext(var self) -> ?FocusHandle {
+		let n = self.tabOrder.Len()
+		if n == 0 {
+			return .None
+		}
+		var curIdx = -1
+		match self.focused {
+			.Some(f) => {
+				var i = 0
+				for i < n {
+					if self.tabOrder[i].id == f.id {
+						curIdx = i
+						break
+					}
+					i += 1
+				}
+			}
+			.None => {}
+		}
+		let next = self.tabOrder[if curIdx < 0 { 0 } else { (curIdx + 1) % n }]
+		self.focused = .Some(next)
+		.Some(next)
+	}
+
+	/// Moves focus backward to the previous `tabStop` node (wrapping around).
+	pub fun FocusPrev(var self) -> ?FocusHandle {
+		let n = self.tabOrder.Len()
+		if n == 0 {
+			return .None
+		}
+		var curIdx = -1
+		match self.focused {
+			.Some(f) => {
+				var i = 0
+				for i < n {
+					if self.tabOrder[i].id == f.id {
+						curIdx = i
+						break
+					}
+					i += 1
+				}
+			}
+			.None => {}
+		}
+		let prev = self.tabOrder[if curIdx < 0 {
+			n - 1
+		} else {
+			(curIdx + n - 1) % n
+		}]
+		self.focused = .Some(prev)
+		.Some(prev)
+	}
+
+	/// Returns the ancestor path from `target` up to root (guarded against cycles).
+	pub fun PathToRoot(self, target: FocusHandle) -> List[FocusHandle] {
+		let out: List[FocusHandle] = []
+		var cur: ?FocusHandle = .Some(target)
+		var steps = 0
+		for steps < 64 {
+			match cur {
+				.Some(h) => {
+					match self.indexById.Get(h.id) {
+						.Some(idx) => {
+							out.Push(h)
+							cur = self.nodes[idx].parent
+						}
+						.None => break
+					}
+				}
+				.None => break
+			}
+			steps += 1
+		}
+		out
+	}
+
+	/// Returns active keymap context names ordered from focused node up to root.
+	pub fun ActiveContexts(self) -> List[String] {
+		let out: List[String] = []
+		match self.focused {
+			.Some(f) => {
+				let path = self.PathToRoot(f)
+				var i = 0
+				for i < path.Len() {
+					match self.indexById.Get(path[i].id) {
+						.Some(idx) => {
+							let ctx = self.nodes[idx].context
+							if ctx.Len() > 0 {
+								out.Push(ctx)
+							}
+						}
+						.None => {}
+					}
+					i += 1
+				}
+			}
+			.None => {}
+		}
+		out
+	}
+
+	/// Dispatches `action` along the focused path in two phases:
+	/// 1. `Capture` from root down to target;
+	/// 2. `Bubble` from target up to root (unless `StopPropagation()` was called).
+	pub fun DispatchAction(self, action: ActionId, listener: (var DispatchContext) -> Unit) -> Bool {
+		let target = match self.focused {
+			.Some(f) => f
+			.None => return false
+		}
+		let pathToRoot = self.PathToRoot(target)
+		if pathToRoot.Len() == 0 {
+			return false
+		}
+		var ctx = DispatchContext{
+			phase: .Capture
+			target: target
+			current: target
+			action: action
+		}
+		// Phase 1: Capture (root -> target)
+		var i = pathToRoot.Len() - 1
+		for i >= 0 {
+			ctx.phase = .Capture
+			ctx.current = pathToRoot[i]
+			listener(var ctx)
+			if ctx.IsStopped() {
+				return ctx.IsHandled()
+			}
+			i -= 1
+		}
+		// Phase 2: Bubble (target -> root)
+		i = 0
+		for i < pathToRoot.Len() {
+			ctx.phase = .Bubble
+			ctx.current = pathToRoot[i]
+			listener(var ctx)
+			if ctx.IsStopped() {
+				return ctx.IsHandled()
+			}
+			i += 1
+		}
+		ctx.IsHandled()
+	}
+
+	/// Looks up `keystroke` in `keymap` using `ActiveContexts()` and dispatches the resolved action.
+	pub fun DispatchKeystroke(
+		self,
+		keymap: Keymap,
+		keystroke: Keystroke,
+		listener: (var DispatchContext) -> Unit,
+	) -> ?ActionId {
+		let contexts = self.ActiveContexts()
+		match keymap.Lookup(keystroke, contexts) {
+			.Some(action) => {
+				_ = self.DispatchAction(action, listener)
+				.Some(action)
+			}
+			.None => .None
+		}
+	}
+}

@@ -1,0 +1,422 @@
+//! GPUI GPU instance encoder (`SceneGpuEncoder`, `GpuQuadInstance`, `GpuShadowInstance`,
+//! `GpuSpriteInstance`, `GpuSceneBatch`) and WGSL instanced shaders ready for `wgpu` 120fps rendering.
+
+/// Valid WGSL instanced SDF quad + analytical box-shadow shader for 120fps `wgpu` rendering.
+pub const QUAD_SHADOW_WGSL: String = "struct Uniforms {\n" + "  viewport: vec2<f32>,\n" + "  _pad: vec2<f32>,\n" + "}\n" +
+	"@group(0) @binding(0) var<uniform> u: Uniforms;\n" + "struct QuadInstance {\n" +
+	"  @location(0) bounds: vec4<f32>,\n" + "  @location(1) clip: vec4<f32>,\n" +
+	"  @location(2) radii: vec4<f32>,\n" + "  @location(3) borders: vec4<f32>,\n" +
+	"  @location(4) bg_color: u32,\n" + "  @location(5) bg_end_color: u32,\n" +
+	"  @location(6) border_color: u32,\n" + "  @location(7) params: vec4<f32>,\n" + "}\n" +
+	"struct VsOut {\n" + "  @builtin(position) pos: vec4<f32>,\n" +
+	"  @location(0) local_pos: vec2<f32>,\n" + "  @location(1) half_size: vec2<f32>,\n" +
+	"  @location(2) radii: vec4<f32>,\n" + "  @location(3) borders: vec4<f32>,\n" +
+	"  @location(4) bg: vec4<f32>,\n" + "  @location(5) bg_end: vec4<f32>,\n" +
+	"  @location(6) border_col: vec4<f32>,\n" + "  @location(7) params: vec4<f32>,\n" + "}\n" +
+	"fn unpack_rgba(c: u32) -> vec4<f32> {\n" + "  return vec4<f32>(\n" +
+	"    f32((c >> 24u) & 255u) / 255.0,\n" + "    f32((c >> 16u) & 255u) / 255.0,\n" +
+	"    f32((c >> 8u) & 255u) / 255.0,\n" + "    f32(c & 255u) / 255.0\n" + "  );\n" + "}\n" +
+	"fn sdf_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {\n" +
+	"  let rx = select(r.xw, r.yz, p.x > 0.0);\n" + "  let rad = select(rx.x, rx.y, p.y > 0.0);\n" +
+	"  let q = abs(p) - b + vec2<f32>(rad, rad);\n" +
+	"  return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0, 0.0))) - rad;\n" + "}\n" +
+	"@vertex fn vs_main(@builtin(vertex_index) vi: u32, inst: QuadInstance) -> VsOut {\n" +
+	"  let uv = vec2<f32>(f32(vi & 1u), f32((vi >> 1u) & 1u));\n" +
+	"  let pad = inst.params.y * 2.5 + 1.0;\n" +
+	"  let xy = inst.bounds.xy - vec2<f32>(pad, pad) + uv * (inst.bounds.zw + vec2<f32>(pad * 2.0, pad * 2.0));\n" +
+	"  let ndc = vec2<f32>(xy.x / u.viewport.x * 2.0 - 1.0, 1.0 - xy.y / u.viewport.y * 2.0);\n" +
+	"  var out: VsOut;\n" + "  out.pos = vec4<f32>(ndc, 0.0, 1.0);\n" +
+	"  out.half_size = inst.bounds.zw * 0.5;\n" +
+	"  out.local_pos = xy - (inst.bounds.xy + out.half_size);\n" + "  out.radii = inst.radii;\n" +
+	"  out.borders = inst.borders;\n" + "  out.bg = unpack_rgba(inst.bg_color);\n" +
+	"  out.bg_end = unpack_rgba(inst.bg_end_color);\n" +
+	"  out.border_col = unpack_rgba(inst.border_color);\n" + "  out.params = inst.params;\n" +
+	"  return out;\n" + "}\n" + "@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {\n" +
+	"  let d = sdf_rounded_box(in.local_pos, in.half_size, in.radii);\n" +
+	"  if (in.params.x > 0.5) {\n" + "    let sigma = max(0.5, in.params.y * 0.5);\n" +
+	"    let alpha = clamp(0.5 * (1.0 - tanh(d / (sigma * 1.15))), 0.0, 1.0);\n" +
+	"    return vec4<f32>(in.bg.rgb, in.bg.a * alpha);\n" + "  }\n" +
+	"  let cov = clamp(0.5 - d, 0.0, 1.0);\n" +
+	"  let col = mix(in.bg, in.bg_end, clamp(in.params.z, 0.0, 1.0));\n" +
+	"  return vec4<f32>(col.rgb, col.a * cov);\n" + "}\n"
+
+/// Valid WGSL instanced sprite shader supporting monochrome glyph atlases and polychrome RGBA sprites.
+pub const SPRITE_ATLAS_WGSL: String = "struct Uniforms {\n" + "  viewport: vec2<f32>,\n" + "  _pad: vec2<f32>,\n" + "}\n" +
+	"@group(0) @binding(0) var<uniform> u: Uniforms;\n" +
+	"@group(0) @binding(1) var atlas_tex: texture_2d<f32>;\n" +
+	"@group(0) @binding(2) var atlas_sampler: sampler;\n" + "struct SpriteInstance {\n" +
+	"  @location(0) bounds: vec4<f32>,\n" + "  @location(1) uv_rect: vec4<f32>,\n" +
+	"  @location(2) color: u32,\n" + "  @location(3) mode: u32,\n" + "}\n" + "struct VsOut {\n" +
+	"  @builtin(position) pos: vec4<f32>,\n" + "  @location(0) uv: vec2<f32>,\n" +
+	"  @location(1) color: vec4<f32>,\n" + "  @location(2) @interpolate(flat) mode: u32,\n" +
+	"}\n" + "fn unpack_rgba(c: u32) -> vec4<f32> {\n" + "  return vec4<f32>(\n" +
+	"    f32((c >> 24u) & 255u) / 255.0,\n" + "    f32((c >> 16u) & 255u) / 255.0,\n" +
+	"    f32((c >> 8u) & 255u) / 255.0,\n" + "    f32(c & 255u) / 255.0\n" + "  );\n" + "}\n" +
+	"@vertex fn vs_main(@builtin(vertex_index) vi: u32, inst: SpriteInstance) -> VsOut {\n" +
+	"  let q = vec2<f32>(f32(vi & 1u), f32((vi >> 1u) & 1u));\n" +
+	"  let xy = inst.bounds.xy + q * inst.bounds.zw;\n" +
+	"  let ndc = vec2<f32>(xy.x / u.viewport.x * 2.0 - 1.0, 1.0 - xy.y / u.viewport.y * 2.0);\n" +
+	"  var out: VsOut;\n" + "  out.pos = vec4<f32>(ndc, 0.0, 1.0);\n" +
+	"  out.uv = inst.uv_rect.xy + q * inst.uv_rect.zw;\n" +
+	"  out.color = unpack_rgba(inst.color);\n" + "  out.mode = inst.mode;\n" + "  return out;\n" +
+	"}\n" + "@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {\n" +
+	"  let tex = textureSample(atlas_tex, atlas_sampler, in.uv);\n" + "  if (in.mode == 0u) {\n" +
+	"    return vec4<f32>(in.color.rgb, in.color.a * tex.r);\n" + "  }\n" +
+	"  return tex * in.color;\n" + "}\n"
+
+/// Compact GPU instance payload for a GPUI `SceneQuad` (or underline/path segment).
+pub struct GpuQuadInstance {
+	pub x: F32
+	pub y: F32
+	pub width: F32
+	pub height: F32
+	pub clipX: F32
+	pub clipY: F32
+	pub clipW: F32
+	pub clipH: F32
+	pub bgColor: U32
+	pub bgEndColor: U32
+	pub gradientAngleDeg: F32
+	pub hasGradient: Bool
+	pub borderColor: U32
+	pub borderTop: F32
+	pub borderRight: F32
+	pub borderBottom: F32
+	pub borderLeft: F32
+	pub radiusTopLeft: F32
+	pub radiusTopRight: F32
+	pub radiusBottomRight: F32
+	pub radiusBottomLeft: F32
+	pub order: I64
+}
+
+/// Compact GPU instance payload for an analytical SDF `SceneShadow`.
+pub struct GpuShadowInstance {
+	pub x: F32
+	pub y: F32
+	pub width: F32
+	pub height: F32
+	pub clipX: F32
+	pub clipY: F32
+	pub clipW: F32
+	pub clipH: F32
+	pub offsetX: F32
+	pub offsetY: F32
+	pub blurRadius: F32
+	pub spread: F32
+	pub radiusTopLeft: F32
+	pub radiusTopRight: F32
+	pub radiusBottomRight: F32
+	pub radiusBottomLeft: F32
+	pub color: U32
+	pub order: I64
+}
+
+/// Compact GPU instance payload for monochrome glyph or polychrome image sprites.
+pub struct GpuSpriteInstance {
+	pub x: F32
+	pub y: F32
+	pub width: F32
+	pub height: F32
+	pub clipX: F32
+	pub clipY: F32
+	pub clipW: F32
+	pub clipH: F32
+	pub uvX: F32
+	pub uvY: F32
+	pub uvW: F32
+	pub uvH: F32
+	pub color: U32
+	pub textureId: U64
+	pub isPolychrome: Bool
+	pub radiusTopLeft: F32
+	pub radiusTopRight: F32
+	pub radiusBottomRight: F32
+	pub radiusBottomLeft: F32
+	pub order: I64
+}
+
+/// Instance buffer family bound by a `GpuSceneBatch`.
+pub enum GpuBatchKind {
+	Quads
+	Shadows
+	MonoSprites
+	PolySprites
+}
+
+/// Contiguous instanced draw batch sharing pipeline kind, scissor clip, z-layer, and texture.
+pub struct GpuSceneBatch {
+	pub kind: GpuBatchKind
+	pub clip: Rect
+	pub layer: I64
+	pub textureId: U64
+	pub instanceOffset: I64
+	pub instanceCount: I64
+}
+
+/// Complete GPU-encoded scene ready for instanced `wgpu` submission.
+pub struct GpuSceneData {
+	pub quads: List[GpuQuadInstance]
+	pub shadows: List[GpuShadowInstance]
+	pub sprites: List[GpuSpriteInstance]
+	pub batches: List[GpuSceneBatch]
+	pub droppedPrimitives: I64
+}
+
+fun RectEqExact(a: Rect, b: Rect) -> Bool {
+	a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
+}
+
+fun AppendGpuBatch(
+	var batches: List[GpuSceneBatch],
+	kind: GpuBatchKind,
+	clip: Rect,
+	layer: I64,
+	textureId: U64,
+	offset: I64,
+) {
+	let n = batches.Len()
+	if n > 0 {
+		let last = batches[n - 1]
+		if last.kind == kind && last.layer == layer && last.textureId == textureId &&
+				RectEqExact(last.clip, clip) && last.instanceOffset + last.instanceCount == offset {
+			var updated = last
+			updated.instanceCount += 1
+			batches[n - 1] = updated
+			return
+		}
+	}
+	batches.Push(GpuSceneBatch{
+		kind: kind
+		clip: clip
+		layer: layer
+		textureId: textureId
+		instanceOffset: offset
+		instanceCount: 1
+	})
+}
+
+/// Encodes a GPUI `Scene` into instanced GPU buffers grouped by scissor clip and z-layer.
+pub struct SceneGpuEncoder {
+	pub maxInstances: I64 = MAX_SCENE_PRIMITIVES
+}
+
+def SceneGpuEncoder {
+	pub fun New() -> SceneGpuEncoder {
+		SceneGpuEncoder{ maxInstances: MAX_SCENE_PRIMITIVES }
+	}
+
+	/// Packs all primitives from `scene` into compact `GpuQuadInstance`, `GpuShadowInstance`,
+	/// `GpuSpriteInstance`, and scissor-grouped `GpuSceneBatch` buffers.
+	pub fun Encode(self, scene: Scene) -> GpuSceneData {
+		let ordered = scene.OrderedPrimitives()
+		let quads: List[GpuQuadInstance] = List[GpuQuadInstance].WithCapacity(ordered.Len())
+		let shadows: List[GpuShadowInstance] = []
+		let sprites: List[GpuSpriteInstance] = []
+		var batches: List[GpuSceneBatch] = []
+		var dropped: I64 = scene.DroppedCount()
+		var total: I64 = 0
+
+		var i = 0
+		for i < ordered.Len() {
+			if total >= self.maxInstances {
+				dropped += ordered.Len() - i
+				break
+			}
+			match ordered[i] {
+				.Quad(q) => {
+					let off = quads.Len()
+					let bgStart = if q.gradient.enabled {
+						q.gradient.startColor.ToU32()
+					} else {
+						q.background.ToU32()
+					}
+					let bgEnd = if q.gradient.enabled {
+						q.gradient.endColor.ToU32()
+					} else {
+						bgStart
+					}
+					quads.Push(GpuQuadInstance{
+						x: q.bounds.x as F32
+						y: q.bounds.y as F32
+						width: q.bounds.width as F32
+						height: q.bounds.height as F32
+						clipX: q.clipBounds.x as F32
+						clipY: q.clipBounds.y as F32
+						clipW: q.clipBounds.width as F32
+						clipH: q.clipBounds.height as F32
+						bgColor: bgStart
+						bgEndColor: bgEnd
+						gradientAngleDeg: q.gradient.angleDeg as F32
+						hasGradient: q.gradient.enabled
+						borderColor: q.borderColor.ToU32()
+						borderTop: q.borderWidths.top as F32
+						borderRight: q.borderWidths.right as F32
+						borderBottom: q.borderWidths.bottom as F32
+						borderLeft: q.borderWidths.left as F32
+						radiusTopLeft: q.cornerRadii.topLeft as F32
+						radiusTopRight: q.cornerRadii.topRight as F32
+						radiusBottomRight: q.cornerRadii.bottomRight as F32
+						radiusBottomLeft: q.cornerRadii.bottomLeft as F32
+						order: q.order
+					})
+					AppendGpuBatch(var batches, .Quads, q.clipBounds, q.layer, 0u64, off)
+					total += 1
+				}
+				.Shadow(s) => {
+					let off = shadows.Len()
+					shadows.Push(GpuShadowInstance{
+						x: s.bounds.x as F32
+						y: s.bounds.y as F32
+						width: s.bounds.width as F32
+						height: s.bounds.height as F32
+						clipX: s.clipBounds.x as F32
+						clipY: s.clipBounds.y as F32
+						clipW: s.clipBounds.width as F32
+						clipH: s.clipBounds.height as F32
+						offsetX: s.offset.x as F32
+						offsetY: s.offset.y as F32
+						blurRadius: s.blurRadius as F32
+						spread: s.spread as F32
+						radiusTopLeft: s.cornerRadii.topLeft as F32
+						radiusTopRight: s.cornerRadii.topRight as F32
+						radiusBottomRight: s.cornerRadii.bottomRight as F32
+						radiusBottomLeft: s.cornerRadii.bottomLeft as F32
+						color: s.color.ToU32()
+						order: s.order
+					})
+					AppendGpuBatch(var batches, .Shadows, s.clipBounds, s.layer, 0u64, off)
+					total += 1
+				}
+				.Underline(u) => {
+					let off = quads.Len()
+					let col = u.color.ToU32()
+					let uy = u.bounds.y + (u.bounds.height - u.thickness) * 0.5
+					quads.Push(GpuQuadInstance{
+						x: u.bounds.x as F32
+						y: uy as F32
+						width: u.bounds.width as F32
+						height: u.thickness as F32
+						clipX: u.clipBounds.x as F32
+						clipY: u.clipBounds.y as F32
+						clipW: u.clipBounds.width as F32
+						clipH: u.clipBounds.height as F32
+						bgColor: col
+						bgEndColor: col
+						gradientAngleDeg: 0.0 as F32
+						hasGradient: false
+						borderColor: 0u32
+						borderTop: 0.0 as F32
+						borderRight: 0.0 as F32
+						borderBottom: 0.0 as F32
+						borderLeft: 0.0 as F32
+						radiusTopLeft: 0.0 as F32
+						radiusTopRight: 0.0 as F32
+						radiusBottomRight: 0.0 as F32
+						radiusBottomLeft: 0.0 as F32
+						order: u.order
+					})
+					AppendGpuBatch(var batches, .Quads, u.clipBounds, u.layer, 0u64, off)
+					total += 1
+				}
+				.MonoSprite(m) => {
+					let off = sprites.Len()
+					sprites.Push(GpuSpriteInstance{
+						x: m.bounds.x as F32
+						y: m.bounds.y as F32
+						width: m.bounds.width as F32
+						height: m.bounds.height as F32
+						clipX: m.clipBounds.x as F32
+						clipY: m.clipBounds.y as F32
+						clipW: m.clipBounds.width as F32
+						clipH: m.clipBounds.height as F32
+						uvX: m.uv.x as F32
+						uvY: m.uv.y as F32
+						uvW: m.uv.width as F32
+						uvH: m.uv.height as F32
+						color: m.color.ToU32()
+						textureId: 0u64
+						isPolychrome: false
+						radiusTopLeft: 0.0 as F32
+						radiusTopRight: 0.0 as F32
+						radiusBottomRight: 0.0 as F32
+						radiusBottomLeft: 0.0 as F32
+						order: m.order
+					})
+					AppendGpuBatch(var batches, .MonoSprites, m.clipBounds, m.layer, 0u64, off)
+					total += 1
+				}
+				.PolySprite(s) => {
+					let off = sprites.Len()
+					sprites.Push(GpuSpriteInstance{
+						x: s.bounds.x as F32
+						y: s.bounds.y as F32
+						width: s.bounds.width as F32
+						height: s.bounds.height as F32
+						clipX: s.clipBounds.x as F32
+						clipY: s.clipBounds.y as F32
+						clipW: s.clipBounds.width as F32
+						clipH: s.clipBounds.height as F32
+						uvX: s.uv.x as F32
+						uvY: s.uv.y as F32
+						uvW: s.uv.width as F32
+						uvH: s.uv.height as F32
+						color: s.tint.ToU32()
+						textureId: s.textureId
+						isPolychrome: true
+						radiusTopLeft: s.cornerRadii.topLeft as F32
+						radiusTopRight: s.cornerRadii.topRight as F32
+						radiusBottomRight: s.cornerRadii.bottomRight as F32
+						radiusBottomLeft: s.cornerRadii.bottomLeft as F32
+						order: s.order
+					})
+					AppendGpuBatch(var batches, .PolySprites, s.clipBounds, s.layer, s.textureId, off)
+					total += 1
+				}
+				.Path(pt) => {
+					let off = quads.Len()
+					let col = if pt.fillColor.a > 0u8 {
+						pt.fillColor.ToU32()
+					} else {
+						pt.strokeColor.ToU32()
+					}
+					quads.Push(GpuQuadInstance{
+						x: pt.bounds.x as F32
+						y: pt.bounds.y as F32
+						width: pt.bounds.width as F32
+						height: pt.bounds.height as F32
+						clipX: pt.clipBounds.x as F32
+						clipY: pt.clipBounds.y as F32
+						clipW: pt.clipBounds.width as F32
+						clipH: pt.clipBounds.height as F32
+						bgColor: col
+						bgEndColor: col
+						gradientAngleDeg: 0.0 as F32
+						hasGradient: false
+						borderColor: 0u32
+						borderTop: 0.0 as F32
+						borderRight: 0.0 as F32
+						borderBottom: 0.0 as F32
+						borderLeft: 0.0 as F32
+						radiusTopLeft: 0.0 as F32
+						radiusTopRight: 0.0 as F32
+						radiusBottomRight: 0.0 as F32
+						radiusBottomLeft: 0.0 as F32
+						order: pt.order
+					})
+					AppendGpuBatch(var batches, .Quads, pt.clipBounds, pt.layer, 0u64, off)
+					total += 1
+				}
+			}
+			i += 1
+		}
+
+		GpuSceneData{
+			quads: quads
+			shadows: shadows
+			sprites: sprites
+			batches: batches
+			droppedPrimitives: dropped
+		}
+	}
+}

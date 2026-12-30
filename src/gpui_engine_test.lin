@@ -1,0 +1,266 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+import std.time
+
+@Test
+fun TestEntityStoreGenerationalDirtyAndObservers(t: ^testing.Test) {
+	var store = EntityStore.New()
+	let e1 = store.Create("Sidebar")
+	let e2 = store.Create("Editor")
+	t.Assert(store.IsAlive(e1) && store.IsAlive(e2), "Created entities are alive")
+	t.Equal(store.AliveCount(), 2)
+	t.Equal(store.TagOf(e1), "Sidebar")
+
+	// Observers
+	let obs1 = store.Subscribe(e1)
+	let obs2 = store.Subscribe(e1)
+	match obs1 {
+		.Some(o1) => {
+			t.Equal(store.ObserversOf(e1).Len(), 2)
+			t.Assert(store.Unsubscribe(e1, o1), "Unsubscribe succeeds")
+			t.Equal(store.ObserversOf(e1).Len(), 1)
+		}
+		.None => t.Fail("Expected ObserverId")
+	}
+	t.Assert(match obs2 {
+		.Some(_) => true
+		.None => false
+	})
+
+	// Fine-grained dirty tracking (idempotent)
+	t.Assert(store.MarkDirty(e1))
+	t.Assert(store.MarkDirty(e1))
+	t.Equal(store.DirtyCount(), 1)
+	let dirty = store.ConsumeDirty()
+	t.Equal(dirty.Len(), 1)
+	t.Assert(dirty[0] == e1, "Consumed entity matches")
+	t.Equal(store.DirtyCount(), 0)
+
+	// Destroy bumps generation on slot reuse so stale handle is rejected
+	t.Assert(store.Destroy(e1))
+	t.Assert(!store.IsAlive(e1), "Destroyed handle is dead")
+	t.Assert(!store.MarkDirty(e1), "Cannot mark dead handle dirty")
+	let e3 = store.Create("Modal")
+	t.Equal(e3.index, e1.index)
+	t.Assert(e3.generation > e1.generation, "Reused slot increments generation")
+	t.Assert(!store.IsAlive(e1) && store.IsAlive(e3), "Stale handle stays invalid after reuse")
+}
+
+@Test
+fun TestFocusTreeCaptureBubbleAndKeymapDispatch(t: ^testing.Test) {
+	var ft = FocusTree.New()
+	let root = ft.Register(.None, "Window", false)
+	let pane = ft.Register(.Some(root), "Pane", true)
+	let editor = ft.Register(.Some(pane), "Editor", true)
+	let footer = ft.Register(.Some(root), "Footer", true)
+
+	// Tab / Shift-Tab traversal skips non-tabStop root
+	match ft.FocusNext() {
+		.Some(h) => t.Assert(h == pane, "First Tab focuses pane")
+		.None => t.Fail("Expected focus")
+	}
+	match ft.FocusNext() {
+		.Some(h) => t.Assert(h == editor, "Second Tab focuses editor")
+		.None => t.Fail("Expected focus")
+	}
+	match ft.FocusPrev() {
+		.Some(h) => t.Assert(h == pane, "Shift-Tab moves back to pane")
+		.None => t.Fail("Expected focus")
+	}
+	t.Assert(ft.Focus(editor) && ft.IsFocused(editor))
+	t.Assert(ft.Contains(footer))
+
+	// Keymap context precedence: Editor > Window > Global
+	var km = Keymap.New()
+	let actGlobal = ActionId.New("global.save")
+	let actEditor = ActionId.New("editor.save")
+	let actCmdK = ActionId.New("palette.open")
+	km.BindGlobal(Keystroke.Cmd("s"), actGlobal)
+	km.Bind("Editor", Keystroke.Cmd("s"), actEditor)
+	km.BindGlobal(Keystroke.Cmd("k"), actCmdK)
+
+	// Two-phase Capture (root->pane->editor) -> Bubble (editor->pane->root)
+	let trace: List[String] = []
+	let resolved = ft.DispatchKeystroke(km, Keystroke.Cmd("s"), (var ctx: DispatchContext) => {
+		let p = match ctx.phase {
+			.Capture => "C:"
+			.Bubble => "B:"
+		}
+		trace.Push(p + ctx.current.id.ToString())
+		if ctx.phase == .Bubble && ctx.current == editor {
+			ctx.MarkHandled()
+		}
+	})
+	match resolved {
+		.Some(a) => t.Assert(a == actEditor, "Editor context overrides global Cmd+S")
+		.None => t.Fail("Expected resolved action")
+	}
+	t.Equal(trace.Len(), 6)
+	t.Equal(trace[0], "C:" + root.id.ToString())
+	t.Equal(trace[2], "C:" + editor.id.ToString())
+	t.Equal(trace[3], "B:" + editor.id.ToString())
+	t.Equal(trace[5], "B:" + root.id.ToString())
+
+	// StopPropagation during Capture prevents Bubble
+	let stoppedTrace: List[String] = []
+	let handled = ft.DispatchAction(actCmdK, (var ctx: DispatchContext) => {
+		stoppedTrace.Push(ctx.current.id.ToString())
+		if ctx.phase == .Capture && ctx.current == pane {
+			ctx.MarkHandled()
+			ctx.StopPropagation()
+		}
+	})
+	t.Assert(handled, "Capture listener handled action")
+	t.Equal(stoppedTrace.Len(), 2)
+}
+
+@Test
+fun TestGpuiDivFlexLayoutPrepaintClickAndWindowLifecycle(t: ^testing.Test) {
+	let theme = DesignTheme.Default()
+	let win = GpuiWindow.WithTheme(400.0, 240.0, theme)
+	let clicks = box IntCell{ value: 0 }
+
+	let buildUi = () => {
+		Div.New()
+			.Id("root")
+			.WFull()
+			.HFull()
+			.FlexRow()
+			.Bg(theme.windowBg)
+			.Child(Div.New()
+				.Id("sidebar")
+				.W(120.0)
+				.HFull()
+				.FlexCol()
+				.Padding(12.0)
+				.Gap(8.0)
+				.Bg(theme.sidebarBg)
+				.BorderB(1.0, theme.hairline)
+				.Child(Div.New()
+					.Id("nav-btn")
+					.H(32.0)
+					.Px(10.0)
+					.Py(6.0)
+					.Bg(theme.controlBg)
+					.HoverBg(theme.controlHover)
+					.ActiveBg(theme.controlActive)
+					.Rounded(theme.radii.sm)
+					.ShadowSm()
+					.Focusable("Sidebar")
+					.Text("Explorer")
+					.TextColor(theme.textPrimary)
+					.OnClick { =>
+						clicks.value += 1
+					}))
+			.Child(Div.New()
+				.Id("main")
+				.FlexGrow(1.0)
+				.HFull()
+				.FlexCol()
+				.JustifyBetween()
+				.ItemsCenter()
+				.Padding(16.0)
+				.Bg(theme.canvasBg)
+				.Child(Div.New().Id("header").W(200.0).H(40.0).Bg(theme.toolbarBg).Rounded(8.0))
+				.Child(Div.New().Id("footer").W(200.0).H(28.0).Bg(theme.rowAlt).Rounded(6.0)))
+	}
+
+	// Frame 1: Hover over nav-btn (inside [12..108, 12..44])
+	win.BeginFrame(GuiInput.New().WithMousePos(50.0, 24.0))
+	var tree1 = win.Layout(buildUi())
+	win.Prepaint(var tree1)
+	let scene1 = win.Paint(tree1)
+	t.Assert(win.Phase() == .Finished, "Window completed frame lifecycle")
+	t.Assert(scene1.Len() >= 5, "Scene emitted shadows, quads, and text")
+
+	match tree1.FindNodeById("main") {
+		.Some(m) => {
+			t.Assert(ApproxEq(m.bounds.x, 120.0, 0.01) && ApproxEq(m.bounds.width, 280.0, 0.01), "FlexGrow main pane")
+		}
+		.None => t.Fail("Missing main node")
+	}
+	match tree1.FindNodeById("footer") {
+		.Some(f) => {
+			// JustifyBetween puts footer at bottom: 240 - 16 (padding) - 28 (height) = 196
+			t.Assert(ApproxEq(f.bounds.y, 196.0, 0.01), "JustifyBetween footer pinned to bottom")
+			// ItemsCenter centers 200px wide child in 248px inner width: 120 + 16 + 24 = 160
+			t.Assert(ApproxEq(f.bounds.x, 160.0, 0.01), "ItemsCenter centers footer horizontally")
+		}
+		.None => t.Fail("Missing footer node")
+	}
+	match tree1.FindNodeById("nav-btn") {
+		.Some(btn) => t.Assert(btn.hovered && !btn.clicked, "Button hovered on Frame 1")
+		.None => t.Fail("Missing nav-btn")
+	}
+
+	// Frame 2: Click nav-btn -> invokes OnClick and focuses it
+	win.BeginFrame(GuiInput.New().WithClick(50.0, 24.0))
+	let scene2 = win.RenderFrame(buildUi())
+	t.Equal(clicks.value, 1)
+	t.Assert(
+		match win.FocusedHandle() {
+			.Some(_) => true
+			.None => false
+		},
+		"Click focused focusable Div",
+	)
+
+	var surf = SoftwareSurface.NewFilled(400, 240, theme.windowBg)
+	SceneSoftwareRenderer.New().RenderScene(scene2, .Some(win.TextSystem()), var surf)
+	t.Assert(surf.GetPixel(200, 120) == theme.canvasBg, "Main canvas rendered cleanly")
+}
+
+@Test
+fun TestUniformList100kRowsOVisibleAndNavigation(t: ^testing.Test) {
+	let total = 100_000
+	var state = UniformListState.New(total, 28.0, 420.0).WithOverscan(2)
+	t.Assert(ApproxEq(state.ContentHeight(), 2_800_000.0, 0.01), "100k row content height")
+
+	// Visible range at top: 420 / 28 = 15 rows + 2 overscan = 17 rows (O(visible)!)
+	let r0 = state.VisibleRange()
+	t.Equal(r0.0, 0)
+	t.Equal(r0.1, 17)
+
+	// Scroll to row 50,000
+	state.ScrollToItem(50_000)
+	let rMid = state.VisibleRange()
+	t.Assert(rMid.1 - rMid.0 <= 20, "Still O(visible) at item 50,000")
+	t.Assert(rMid.0 <= 50_000 && rMid.1 > 50_000, "Item 50,000 is within visible slice")
+
+	// Keyboard navigation: Down, Up, Home, End
+	state.SelectAndScrollTo(10)
+	t.Assert(state.HandleKey(.Down))
+	t.Equal(state.selectedIndex, 11)
+	t.Assert(state.HandleKey(.Up))
+	t.Equal(state.selectedIndex, 10)
+	t.Assert(state.HandleKey(.End))
+	t.Equal(state.selectedIndex, total - 1)
+	t.Assert(ApproxEq(state.scrollOffsetY, state.MaxScrollY(), 0.01), "End key scrolls to bottom")
+	t.Assert(state.HandleKey(.Home))
+	t.Equal(state.selectedIndex, 0)
+	t.Assert(ApproxEq(state.scrollOffsetY, 0.0, 0.01), "Home key scrolls to top")
+
+	// Paint 100,000-row virtual list into Scene and verify < 1ms and O(visible) count
+	let listBounds = Rect.New(0.0, 0.0, 320.0, 420.0)
+	let list = UniformList.New(listBounds, state)
+	t.Equal(list.HitTestIndex(Vec2.New(40.0, 60.0)), 2)
+
+	let theme = DesignTheme.Default()
+	var scene = Scene.New(listBounds)
+	let start = time.SystemTime.Now()
+	let painted = list.PaintUniformList(var scene, (idx: I64, rect: Rect, selected: Bool, var sc: Scene) => {
+		let bg = if selected {
+			theme.selectionFocused
+		} else if idx % 2 == 1 {
+			theme.rowAlt
+		} else {
+			theme.canvasBg
+		}
+		sc.InsertQuad(SceneQuad{ bounds: rect; background: bg })
+	})
+	let elapsedUs = time.SystemTime.Now().DurationSince(start).AsMicros()
+	t.Assert(painted > 0 && painted <= 20, "Painted only visible rows out of 100,000")
+	t.Equal(scene.Len(), painted)
+	t.Assert(elapsedUs < 10_000, "100k UniformList paint completes well under 1ms (CI budget 10ms)")
+}

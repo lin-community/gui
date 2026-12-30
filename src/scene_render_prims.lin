@@ -1,0 +1,303 @@
+//! Analytical SDF math helpers and `SceneSoftwareRenderer` rasterizers for underlines,
+//! monochrome glyph sprites, polychrome RGBA sprites, and anti-aliased vector paths.
+
+import core.math
+
+const DEG_TO_RAD: F64 = 0.017453292519943295
+
+/// Analytical SDF for an axis-aligned box centered at origin with per-corner radii.
+/// Negative inside, `0` on boundary, positive outside.
+fun SdfRoundedBox4(px: F64, py: F64, halfW: F64, halfH: F64, radii: Corners) -> F64 {
+	let r = if px >= 0.0 {
+		if py < 0.0 {
+			radii.topRight
+		} else {
+			radii.bottomRight
+		}
+	} else {
+		if py < 0.0 {
+			radii.topLeft
+		} else {
+			radii.bottomLeft
+		}
+	}
+	let qx = AbsF64(px) - halfW + r
+	let qy = AbsF64(py) - halfH + r
+	let outX = MaxF64(qx, 0.0)
+	let outY = MaxF64(qy, 0.0)
+	let outside = math.Sqrt(outX * outX + outY * outY)
+	let inside = MinF64(MaxF64(qx, qy), 0.0)
+	outside + inside - r
+}
+
+/// Fast rational approximation to `erf(x)` accurate to `< 5e-4` for analytical Gaussian shadow falloff.
+fun ErfApprox(x: F64) -> F64 {
+	let sign = if x < 0.0 { -1.0 } else { 1.0 }
+	let ax = AbsF64(x)
+	let t = 1.0 / (1.0 + 0.3275911 * ax)
+	let poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))))
+	let y = 1.0 - poly * math.Exp(-ax * ax)
+	sign * y
+}
+
+/// Scales `color.a` by normalized coverage `cov` in `[0.0, 1.0]`.
+fun ApplyCoverage(color: Color, cov: F64) -> Color {
+	if cov <= 0.0 || color.a == 0u8 {
+		return Color.Transparent()
+	}
+	if cov >= 1.0 {
+		return color
+	}
+	let a = ClampI64(RoundToI64(color.a as F64 * cov), 0, 255) as U8
+	color.WithAlpha(a)
+}
+
+fun DistPointToSegment(px: F64, py: F64, ax: F64, ay: F64, bx: F64, by: F64) -> F64 {
+	let vx = bx - ax
+	let vy = by - ay
+	let wx = px - ax
+	let wy = py - ay
+	let lenSq = vx * vx + vy * vy
+	if lenSq <= 0.000001 {
+		return math.Sqrt(wx * wx + wy * wy)
+	}
+	let t = ClampF64((wx * vx + wy * vy) / lenSq, 0.0, 1.0)
+	let dx = px - (ax + vx * t)
+	let dy = py - (ay + vy * t)
+	math.Sqrt(dx * dx + dy * dy)
+}
+
+def SceneSoftwareRenderer {
+	fun RasterUnderline(self, u: SceneUnderline, scale: F64, clip: IntClip, var surface: SoftwareSurface) {
+		let r = if scale == 1.0 {
+			u.bounds
+		} else {
+			ScaleRect(u.bounds, scale)
+		}
+		let thick = MaxF64(1.0, u.thickness * scale)
+		if !u.wavy {
+			let bar = Rect.New(r.x, r.y + (r.height - thick) * 0.5, r.width, thick)
+			surface.PushClip(IntClipToRect(clip))
+			surface.FillRect(bar, u.color)
+			surface.PopClip()
+			return
+		}
+		let amp = MaxF64(1.2, thick * 1.1)
+		let halfT = thick * 0.5
+		let bx = RectToIntClip(r.Expand(amp + halfT + 1.5), surface.Width(), surface.Height())
+		let x0 = MaxI64(bx.x0, clip.x0)
+		let y0 = MaxI64(bx.y0, clip.y0)
+		let x1 = MinI64(bx.x1, clip.x1)
+		let y1 = MinI64(bx.y1, clip.y1)
+		let midY = r.y + r.height * 0.5
+		let freq = 0.8 / MaxF64(1.0, scale)
+		var y = y0
+		for y < y1 {
+			let py = y as F64 + 0.5
+			var x = x0
+			for x < x1 {
+				let px = x as F64 + 0.5
+				if px >= r.x && px <= r.Right() {
+					let wy = midY + amp * math.Sin((px - r.x) * freq)
+					let dist = AbsF64(py - wy) - halfT
+					let cov = ClampF64(0.5 - dist, 0.0, 1.0)
+					if cov > 0.0 {
+						let c = ApplyCoverage(u.color, cov)
+						if c.a > 0u8 {
+							surface.BlendPixelUnchecked(x, y, c)
+						}
+					}
+				}
+				x += 1
+			}
+			y += 1
+		}
+	}
+
+	fun RasterMonoSprite(
+		self,
+		m: SceneMonochromeSprite,
+		scale: F64,
+		clip: IntClip,
+		atlasPixels: List[U8],
+		atlasW: I64,
+		atlasH: I64,
+		var surface: SoftwareSurface,
+	) {
+		let r = if scale == 1.0 {
+			m.bounds
+		} else {
+			ScaleRect(m.bounds, scale)
+		}
+		if !m.atlasBounds.IsEmpty() && atlasPixels.Len() > 0 && atlasW > 0 && atlasH > 0 {
+			let bx = RectToIntClip(r, surface.Width(), surface.Height())
+			let x0 = MaxI64(bx.x0, clip.x0)
+			let y0 = MaxI64(bx.y0, clip.y0)
+			let x1 = MinI64(bx.x1, clip.x1)
+			let y1 = MinI64(bx.y1, clip.y1)
+			let dstW = MaxF64(1.0, r.width)
+			let dstH = MaxF64(1.0, r.height)
+			var y = y0
+			for y < y1 {
+				let v = (y as F64 + 0.5 - r.y) / dstH
+				let ay = ClampI64(FloorToI64(m.atlasBounds.y + v * m.atlasBounds.height), 0, atlasH - 1)
+				let rowOff = ay * atlasW
+				var x = x0
+				for x < x1 {
+					let u = (x as F64 + 0.5 - r.x) / dstW
+					let ax = ClampI64(FloorToI64(m.atlasBounds.x + u * m.atlasBounds.width), 0, atlasW - 1)
+					let covByte = atlasPixels[rowOff + ax]
+					if covByte > 0u8 {
+						let c = ApplyCoverage(m.color, covByte as F64 / 255.0)
+						if c.a > 0u8 {
+							surface.BlendPixelUnchecked(x, y, c)
+						}
+					}
+					x += 1
+				}
+				y += 1
+			}
+			return
+		}
+		if m.fallbackChar != 0u8 {
+			let effScale = MaxI64(1, RoundToI64(m.fallbackScale as F64 * scale))
+			surface.PushClip(IntClipToRect(clip))
+			surface.DrawChar(RoundToI64(r.x), RoundToI64(r.y), m.fallbackChar, m.color, effScale)
+			surface.PopClip()
+		}
+	}
+
+	fun RasterPolySprite(self, sp: ScenePolychromeSprite, scale: F64, clip: IntClip, var surface: SoftwareSurface) {
+		if sp.textureWidth <= 0 || sp.textureHeight <= 0 || sp.pixels.Len() < sp.textureWidth * sp.textureHeight {
+			return
+		}
+		let r = if scale == 1.0 {
+			sp.bounds
+		} else {
+			ScaleRect(sp.bounds, scale)
+		}
+		let radii = ScaleCorners(sp.cornerRadii, scale).Clamped(r.width, r.height)
+		let hasRound = radii.Max() > 0.01
+		let bx = RectToIntClip(r.Expand(1.0), surface.Width(), surface.Height())
+		let x0 = MaxI64(bx.x0, clip.x0)
+		let y0 = MaxI64(bx.y0, clip.y0)
+		let x1 = MinI64(bx.x1, clip.x1)
+		let y1 = MinI64(bx.y1, clip.y1)
+		let cx = r.x + r.width * 0.5
+		let cy = r.y + r.height * 0.5
+		let halfW = r.width * 0.5
+		let halfH = r.height * 0.5
+		let tw = sp.textureWidth
+		let th = sp.textureHeight
+		let tr = sp.tint.r as F64 / 255.0
+		let tg = sp.tint.g as F64 / 255.0
+		let tb = sp.tint.b as F64 / 255.0
+		let ta = sp.tint.a as F64 / 255.0
+		var y = y0
+		for y < y1 {
+			let py = y as F64 + 0.5
+			let sy = ClampI64(FloorToI64((py - r.y) / MaxF64(1.0, r.height) * th as F64), 0, th - 1)
+			let rowOff = sy * tw
+			var x = x0
+			for x < x1 {
+				let px = x as F64 + 0.5
+				var cov = 1.0
+				if hasRound {
+					let d = SdfRoundedBox4(px - cx, py - cy, halfW, halfH, radii)
+					cov = ClampF64(0.5 - d, 0.0, 1.0)
+				} else if px < r.x || px >= r.Right() || py < r.y || py >= r.Bottom() {
+					cov = 0.0
+				}
+				if cov > 0.0 {
+					let sx = ClampI64(FloorToI64((px - r.x) / MaxF64(1.0, r.width) * tw as F64), 0, tw - 1)
+					let src = Color.FromU32(sp.pixels[rowOff + sx])
+					let mod = Color.Rgba(
+						ClampI64(RoundToI64(src.r as F64 * tr), 0, 255) as U8,
+						ClampI64(RoundToI64(src.g as F64 * tg), 0, 255) as U8,
+						ClampI64(RoundToI64(src.b as F64 * tb), 0, 255) as U8,
+						ClampI64(RoundToI64(src.a as F64 * ta * cov), 0, 255) as U8,
+					)
+					if mod.a > 0u8 {
+						surface.BlendPixelUnchecked(x, y, mod)
+					}
+				}
+				x += 1
+			}
+			y += 1
+		}
+	}
+
+	fun RasterPath(self, pt: ScenePath, scale: F64, clip: IntClip, var surface: SoftwareSurface) {
+		let n = pt.points.Len()
+		if n < 2 {
+			return
+		}
+		let r = if scale == 1.0 {
+			pt.bounds
+		} else {
+			ScaleRect(pt.bounds, scale)
+		}
+		let bx = RectToIntClip(r.Expand(MaxF64(1.5, pt.strokeWidth * scale)), surface.Width(), surface.Height())
+		let x0 = MaxI64(bx.x0, clip.x0)
+		let y0 = MaxI64(bx.y0, clip.y0)
+		let x1 = MinI64(bx.x1, clip.x1)
+		let y1 = MinI64(bx.y1, clip.y1)
+		if x1 <= x0 || y1 <= y0 {
+			return
+		}
+		let doFill = pt.fillColor.a > 0u8 && n >= 3
+		let doStroke = pt.strokeColor.a > 0u8 && pt.strokeWidth > 0.0
+		let halfW = pt.strokeWidth * scale * 0.5
+		let segCount = if pt.closed { n } else { n - 1 }
+
+		var y = y0
+		for y < y1 {
+			let py = y as F64 + 0.5
+			var x = x0
+			for x < x1 {
+				let px = x as F64 + 0.5
+				if doFill {
+					var inside = false
+					var j = n - 1
+					var k = 0
+					for k < n {
+						let ax = pt.points[k].x * scale
+						let ay = pt.points[k].y * scale
+						let bx2 = pt.points[j].x * scale
+						let by2 = pt.points[j].y * scale
+						if ay > py != by2 > py && px < (bx2 - ax) * (py - ay) / (by2 - ay) + ax {
+							inside = !inside
+						}
+						j = k
+						k += 1
+					}
+					if inside {
+						surface.BlendPixelUnchecked(x, y, pt.fillColor)
+					}
+				}
+				if doStroke {
+					var minDist = 1_000_000.0
+					var sIdx = 0
+					for sIdx < segCount {
+						let a = pt.points[sIdx]
+						let b = pt.points[(sIdx + 1) % n]
+						let d = DistPointToSegment(px, py, a.x * scale, a.y * scale, b.x * scale, b.y * scale)
+						if d < minDist {
+							minDist = d
+						}
+						sIdx += 1
+					}
+					let cov = ClampF64(0.5 - (minDist - halfW), 0.0, 1.0)
+					if cov > 0.0 {
+						let c = ApplyCoverage(pt.strokeColor, cov)
+						if c.a > 0u8 {
+							surface.BlendPixelUnchecked(x, y, c)
+						}
+					}
+				}
+				x += 1
+			}
+			y += 1
+		}
+	}
+}

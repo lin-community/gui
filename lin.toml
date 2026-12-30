@@ -1,11 +1,13 @@
 [package]
 name = "gui"
-version = "0.2.3"
-lin = ">=0.21.0"
+version = "0.3.0"
+lin = ">=0.22.0-rc.1"
 entry = "src"
-description = "Pure-Lin renderer-agnostic immediate-mode cross-platform GUI library with flex/grid layout, themes, widgets, DrawList, and software RGBA rasterizer."
-description_zh = "纯 Lin 渲染器无关的即时模式跨平台 GUI 库，内置弹性/网格布局引擎、明暗主题、完整控件集、DrawList 命令流与软件 RGBA 光栅化器。"
+description = "Pure-Lin GPUI-paradigm direct UI core engine and immediate-mode cross-platform GUI library with macOS Native Crisp theme, 6-primitive Scene + SDF/GPU dual backend, TrueType/CJK text atlas, and virtualized UniformList."
+description_zh = "纯 Lin GPUI 范式直连 UI 核心引擎与即时模式跨平台 GUI 库，内置 macOS Native Crisp 主题、6 图元 Scene 与 SDF/GPU 双后端、TrueType/CJK 字形图集与虚拟化 UniformList。"
 license = "Apache-2.0"
 
 [dependencies]
 "lin-community/draw2d" = ">=0.2.2"
+"lin-community/font" = ">=0.1.8"
+"lin-community/text" = ">=0.1.4"

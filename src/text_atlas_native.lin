@@ -1,0 +1,250 @@
+//! Threaded-target `TextSystem` backend backed directly by `lin-community/text`
+//! (`text.GlyphAtlas`, `text.LayoutText`, `text.MeasureText`) and `lin-community/font`.
+
+@file:When(BuildTarget.HAS_THREADS)
+
+import font
+import text
+
+struct TextSystemState {
+	fonts: List[font.Font]
+	atlas: ?text.GlyphAtlas
+	atlasWidth: I64
+	atlasHeight: I64
+	defaultEmPx: F64
+}
+
+fun NewTextSystemState(widthPx: I64, heightPx: I64) -> ^TextSystemState {
+	box TextSystemState{
+		fonts: []
+		atlas: .None
+		atlasWidth: widthPx
+		atlasHeight: heightPx
+		defaultEmPx: 14.0
+	}
+}
+
+fun RebuildThreadedAtlas(st: ^TextSystemState) -> Bool {
+	if st.fonts.Len() == 0 {
+		return false
+	}
+	let opts = text.GlyphAtlasOptions{
+		widthPx: st.atlasWidth
+		heightPx: st.atlasHeight
+		paddingPx: 1
+		emPx: st.defaultEmPx
+		evictOnFull: true
+	}
+	match text.GlyphAtlas.New(st.fonts, opts) {
+		.Ok(a) => {
+			st.atlas = .Some(a)
+			true
+		}
+		.Err(_) => false
+	}
+}
+
+fun TextStateAddFonts(st: ^TextSystemState, fonts: List[font.Font]) -> Bool {
+	if fonts.Len() == 0 {
+		return false
+	}
+	let prev = st.fonts
+	let next = List[font.Font].WithCapacity(prev.Len() + fonts.Len())
+	if prev.Len() > 0 {
+		next.AppendSlice(prev.AsSlice())
+	}
+	next.AppendSlice(fonts.AsSlice())
+	st.fonts = next
+	RebuildThreadedAtlas(st)
+}
+
+fun TextStateAtlasWidth(st: ^TextSystemState) -> I64 {
+	match st.atlas {
+		.Some(a) => a.WidthPx()
+		.None => st.atlasWidth
+	}
+}
+
+fun TextStateAtlasHeight(st: ^TextSystemState) -> I64 {
+	match st.atlas {
+		.Some(a) => a.HeightPx()
+		.None => st.atlasHeight
+	}
+}
+
+fun TextStateAtlasGeneration(st: ^TextSystemState) -> I64 {
+	match st.atlas {
+		.Some(a) => a.Generation()
+		.None => 0
+	}
+}
+
+fun TextStateAtlasGlyphCount(st: ^TextSystemState) -> I64 {
+	match st.atlas {
+		.Some(a) => a.Count()
+		.None => 0
+	}
+}
+
+fun TextStateAtlasPixelAt(st: ^TextSystemState, x: I64, y: I64) -> U8 {
+	match st.atlas {
+		.Some(a) => a.PixelAt(x, y)
+		.None => 0u8
+	}
+}
+
+fun TextStateAtlasPixelsCopy(st: ^TextSystemState) -> List[U8] {
+	match st.atlas {
+		.Some(a) => a.PixelsCopy()
+		.None => []
+	}
+}
+
+fun ToTextAlign(align: TextSystemAlign) -> text.TextAlign {
+	match align {
+		.Left => text.TextAlign.Left
+		.Center => text.TextAlign.Center
+		.Right => text.TextAlign.Right
+	}
+}
+
+fun BuildTextStyle(style: TextRunStyle) -> text.TextStyle {
+	text.TextStyle{
+		fontPx: MaxF64(1.0, style.fontPx)
+		lineHeightFactor: MaxF64(0.5, style.lineHeightFactor)
+		align: ToTextAlign(style.align)
+		wrapWidthPx: MaxF64(0.0, style.wrapWidthPx)
+		color: style.color.ToU32()
+	}
+}
+
+fun TruncateUtf8ForWidth(fonts: List[font.Font], content: String, style: TextRunStyle) -> String {
+	if !style.ellipsis || !(style.wrapWidthPx > 0.0) || content.Len() == 0 {
+		return content
+	}
+	let ts = BuildTextStyle(style)
+	match text.MeasureText(fonts, content, ts) {
+		.Ok(m) => {
+			let maxL = if style.maxLines > 0 {
+				style.maxLines
+			} else {
+				1
+			}
+			if m.lineCount <= maxL && m.widthPx <= style.wrapWidthPx {
+				return content
+			}
+		}
+		.Err(_) => return content
+	}
+	let bs = content.Bytes()
+	var end = bs.Len()
+	for end > 0 {
+		end -= 1
+		for end > 0 && (bs[end] & 0xC0u8) == 0x80u8 {
+			end -= 1
+		}
+		let candidate = content.Slice(0, end) + "..."
+		let single = text.TextStyle{
+			fontPx: MaxF64(1.0, style.fontPx)
+			lineHeightFactor: MaxF64(0.5, style.lineHeightFactor)
+			align: ToTextAlign(style.align)
+			wrapWidthPx: 0.0
+			color: style.color.ToU32()
+		}
+		match text.MeasureText(fonts, candidate, single) {
+			.Ok(cm) => {
+				if cm.widthPx <= style.wrapWidthPx {
+					return candidate
+				}
+			}
+			.Err(_) => return candidate
+		}
+	}
+	"..."
+}
+
+fun TextStateMeasurePx(st: ^TextSystemState, content: String, style: TextRunStyle) -> Vec2 {
+	if st.fonts.Len() > 0 {
+		let effText = TruncateUtf8ForWidth(st.fonts, content, style)
+		let ts = BuildTextStyle(style)
+		match text.LayoutText(st.fonts, effText, ts) {
+			.Ok(layout) => {
+				let m = layout.metrics
+				let h = if style.maxLines > 0 && m.lineCount > style.maxLines {
+					style.maxLines as F64 * MaxF64(1.0, style.fontPx) * MaxF64(0.5, style.lineHeightFactor)
+				} else {
+					m.heightPx
+				}
+				return Vec2.New(m.widthPx, h)
+			}
+			.Err(_) => {}
+		}
+	}
+	MeasureFallbackTextPx(content, style)
+}
+
+fun TextStatePaintToScene(
+	st: ^TextSystemState,
+	var scene: Scene,
+	origin: Vec2,
+	content: String,
+	style: TextRunStyle,
+) -> Vec2 {
+	if st.fonts.Len() > 0 {
+		match st.atlas {
+			.Some(atlas) => {
+				let effText = TruncateUtf8ForWidth(st.fonts, content, style)
+				let ts = BuildTextStyle(style)
+				match text.LayoutText(st.fonts, effText, ts) {
+					.Ok(layout) => {
+						let quads = layout.RenderQuads(atlas)
+						let aw = atlas.WidthPx() as F64
+						let ah = atlas.HeightPx() as F64
+						let maxL = style.maxLines
+						let lineStep = MaxF64(1.0, style.fontPx * MaxF64(0.5, style.lineHeightFactor))
+						let maxY = if maxL > 0 {
+							maxL as F64 * lineStep + 1.0
+						} else {
+							1_000_000_000.0
+						}
+						var qi = 0
+						for qi < quads.Len() {
+							let tq = quads[qi]
+							if tq.quad.y < maxY {
+								let ax = tq.uv.u0 * aw
+								let ay = tq.uv.v0 * ah
+								let aW = (tq.uv.u1 - tq.uv.u0) * aw
+								let aH = (tq.uv.v1 - tq.uv.v0) * ah
+								let dst = Rect.New(
+									origin.x + tq.quad.x,
+									origin.y + tq.quad.y,
+									tq.quad.width,
+									tq.quad.height,
+								)
+								scene.InsertMonochromeSprite(SceneMonochromeSprite{
+									bounds: dst
+									color: style.color
+									atlasBounds: Rect.New(ax, ay, aW, aH)
+									uv: Rect.New(tq.uv.u0, tq.uv.v0, tq.uv.u1 - tq.uv.u0, tq.uv.v1 - tq.uv.v0)
+									glyphId: tq.glyphId
+									fontIndex: tq.fontIndex
+								})
+							}
+							qi += 1
+						}
+						let m = layout.metrics
+						let h = if maxL > 0 && m.lineCount > maxL {
+							maxL as F64 * lineStep
+						} else {
+							m.heightPx
+						}
+						return Vec2.New(m.widthPx, h)
+					}
+					.Err(_) => {}
+				}
+			}
+			.None => {}
+		}
+	}
+	PaintFallbackTextToScene(var scene, origin, content, style)
+}

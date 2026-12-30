@@ -1,0 +1,328 @@
+//! Pure-Lin analytical SDF anti-aliased `SceneSoftwareRenderer` (`RenderScene`,
+//! `RenderSceneDirty` with dirty-rect culling) rasterizing quads and analytical shadows
+//! directly into `SoftwareSurface` RGBA pixels.
+
+import core.math
+
+fun PrimitiveConservativeBounds(p: ScenePrimitive) -> Rect {
+	match p {
+		.Quad(q) => q.bounds.Expand(1.5)
+		.Shadow(s) => {
+			let pad = MaxF64(1.0, s.blurRadius * 2.5) + MaxF64(0.0, s.spread) + 1.5
+			s.bounds.Translate(s.offset.x, s.offset.y).Expand(pad)
+		}
+		.Underline(u) => {
+			let pad = if u.wavy {
+				MaxF64(3.0, u.thickness * 2.0)
+			} else {
+				MaxF64(1.5, u.thickness)
+			}
+			u.bounds.Expand(pad)
+		}
+		.MonoSprite(m) => m.bounds.Expand(1.0)
+		.PolySprite(s) => s.bounds.Expand(1.5)
+		.Path(pt) => pt.bounds.Expand(MaxF64(1.5, pt.strokeWidth))
+	}
+}
+
+fun PrimitiveClipBounds(p: ScenePrimitive) -> Rect {
+	match p {
+		.Quad(q) => q.clipBounds
+		.Shadow(s) => s.clipBounds
+		.Underline(u) => u.clipBounds
+		.MonoSprite(m) => m.clipBounds
+		.PolySprite(s) => s.clipBounds
+		.Path(pt) => pt.clipBounds
+	}
+}
+
+fun ScaleCorners(c: Corners, s: F64) -> Corners {
+	Corners.New(c.topLeft * s, c.topRight * s, c.bottomRight * s, c.bottomLeft * s)
+}
+
+fun ScaleEdges(e: Edges, s: F64) -> Edges {
+	Edges.New(e.top * s, e.right * s, e.bottom * s, e.left * s)
+}
+
+/// Pure-Lin analytical SDF anti-aliased software renderer for GPUI `Scene` graphs.
+pub struct SceneSoftwareRenderer {
+	pub antiAlias: Bool = true
+}
+
+def SceneSoftwareRenderer {
+	pub fun New() -> SceneSoftwareRenderer {
+		SceneSoftwareRenderer{ antiAlias: true }
+	}
+
+	/// Rasterizes `scene` into `surface` (scaled by `surface.DpiScale()`).
+	pub fun RenderScene(self, scene: Scene, textSys: ?TextSystem, var surface: SoftwareSurface) {
+		let w = surface.Width()
+		let h = surface.Height()
+		if w <= 0 || h <= 0 {
+			return
+		}
+		let fullClip = IntClip{
+			x0: 0
+			y0: 0
+			x1: w
+			y1: h
+		}
+		self.RenderWithBounds(scene, textSys, fullClip, var surface)
+	}
+
+	/// Clears `dirtyRect` (physical pixels) to `bg`, culls non-overlapping primitives,
+	/// and rasterizes only inside `dirtyRect`. Returns redrawn pixel area.
+	pub fun RenderSceneDirty(
+		self,
+		scene: Scene,
+		textSys: ?TextSystem,
+		bg: Color,
+		dirtyRect: Rect,
+		var surface: SoftwareSurface,
+	) -> I64 {
+		let w = surface.Width()
+		let h = surface.Height()
+		if w <= 0 || h <= 0 {
+			return 0
+		}
+		let sanitized = SanitizeDirtyRect(dirtyRect, w, h)
+		let dirtyClip = RectToIntClip(sanitized, w, h)
+		let area = IntClipArea(dirtyClip)
+		if area <= 0 {
+			return 0
+		}
+		let dirtyBox = IntClipToRect(dirtyClip)
+		surface.PushClip(dirtyBox)
+		surface.FillRect(dirtyBox, bg)
+		surface.PopClip()
+		self.RenderWithBounds(scene, textSys, dirtyClip, var surface)
+		area
+	}
+
+	fun RenderWithBounds(self, scene: Scene, textSys: ?TextSystem, renderClip: IntClip, var surface: SoftwareSurface) {
+		let w = surface.Width()
+		let h = surface.Height()
+		let scale = NormalizeDpiScale(surface.DpiScale())
+		let ordered = scene.OrderedPrimitives()
+		let clipRect = IntClipToRect(renderClip)
+
+		var atlasPixels: List[U8] = []
+		var atlasW: I64 = 0
+		var atlasH: I64 = 0
+		match textSys {
+			.Some(ts) => {
+				if ts.HasFonts() {
+					atlasPixels = ts.AtlasPixelsCopy()
+					atlasW = ts.AtlasWidth()
+					atlasH = ts.AtlasHeight()
+				}
+			}
+			.None => {}
+		}
+
+		var i = 0
+		for i < ordered.Len() {
+			let prim = ordered[i]
+			let rawBounds = PrimitiveConservativeBounds(prim)
+			let scaledBounds = if scale == 1.0 {
+				rawBounds
+			} else {
+				ScaleRect(rawBounds, scale)
+			}
+			if !RectsOverlap(scaledBounds, clipRect) {
+				i += 1
+				continue
+			}
+			let pClip = PrimitiveClipBounds(prim)
+			let scaledClip = if scale == 1.0 {
+				pClip
+			} else {
+				ScaleRect(pClip, scale)
+			}
+			let effClip = RectToIntClip(scaledClip.Intersect(clipRect), w, h)
+			if effClip.x1 <= effClip.x0 || effClip.y1 <= effClip.y0 {
+				i += 1
+				continue
+			}
+			match prim {
+				.Quad(q) => self.RasterQuad(q, scale, effClip, var surface)
+				.Shadow(s) => self.RasterShadow(s, scale, effClip, var surface)
+				.Underline(u) => self.RasterUnderline(u, scale, effClip, var surface)
+				.MonoSprite(m) => self.RasterMonoSprite(m, scale, effClip, atlasPixels, atlasW, atlasH, var surface)
+				.PolySprite(s) => self.RasterPolySprite(s, scale, effClip, var surface)
+				.Path(pt) => self.RasterPath(pt, scale, effClip, var surface)
+			}
+			i += 1
+		}
+	}
+
+	fun RasterQuad(self, q: SceneQuad, scale: F64, clip: IntClip, var surface: SoftwareSurface) {
+		let r = if scale == 1.0 {
+			q.bounds
+		} else {
+			ScaleRect(q.bounds, scale)
+		}
+		let radii = ScaleCorners(q.cornerRadii, scale).Clamped(r.width, r.height)
+		let bw = ScaleEdges(q.borderWidths, scale)
+		let hasBorder = bw.HasAny() && q.borderColor.a > 0u8
+		let hasGrad = q.gradient.enabled
+		let hasBg = hasGrad || q.background.a > 0u8
+
+		if !hasGrad && !hasBorder && radii.Max() <= 0.01 && q.background.a > 0u8 {
+			surface.PushClip(IntClipToRect(clip))
+			surface.FillRect(r, q.background)
+			surface.PopClip()
+			return
+		}
+
+		let bx = RectToIntClip(r.Expand(1.0), surface.Width(), surface.Height())
+		let x0 = MaxI64(bx.x0, clip.x0)
+		let y0 = MaxI64(bx.y0, clip.y0)
+		let x1 = MinI64(bx.x1, clip.x1)
+		let y1 = MinI64(bx.y1, clip.y1)
+		if x1 <= x0 || y1 <= y0 {
+			return
+		}
+		let cx = r.x + r.width * 0.5
+		let cy = r.y + r.height * 0.5
+		let halfW = r.width * 0.5
+		let halfH = r.height * 0.5
+
+		let innerRect = Rect.New(
+			r.x + bw.left,
+			r.y + bw.top,
+			MaxF64(0.0, r.width - bw.left - bw.right),
+			MaxF64(0.0, r.height - bw.top - bw.bottom),
+		)
+		let innerCx = innerRect.x + innerRect.width * 0.5
+		let innerCy = innerRect.y + innerRect.height * 0.5
+		let innerHalfW = innerRect.width * 0.5
+		let innerHalfH = innerRect.height * 0.5
+		let innerRadii = Corners.New(
+			MaxF64(0.0, radii.topLeft - MaxF64(bw.top, bw.left)),
+			MaxF64(0.0, radii.topRight - MaxF64(bw.top, bw.right)),
+			MaxF64(0.0, radii.bottomRight - MaxF64(bw.bottom, bw.right)),
+			MaxF64(0.0, radii.bottomLeft - MaxF64(bw.bottom, bw.left)),
+		).Clamped(
+			innerRect.width,
+			innerRect.height,
+		)
+
+		let rad = q.gradient.angleDeg * DEG_TO_RAD
+		let gx = math.Cos(rad)
+		let gy = math.Sin(rad)
+		let gSpan = MaxF64(0.0001, AbsF64(gx) * r.width + AbsF64(gy) * r.height)
+
+		var y = y0
+		for y < y1 {
+			let py = y as F64 + 0.5
+			var x = x0
+			for x < x1 {
+				let px = x as F64 + 0.5
+				let dOut = SdfRoundedBox4(px - cx, py - cy, halfW, halfH, radii)
+				let outerCov = if self.antiAlias {
+					ClampF64(0.5 - dOut, 0.0, 1.0)
+				} else if dOut <= 0.0 {
+					1.0
+				} else {
+					0.0
+				}
+				if outerCov > 0.0 {
+					let fillCol = if hasGrad {
+						let proj = ((px - cx) * gx + (py - cy) * gy) / gSpan + 0.5
+						Color.Lerp(q.gradient.startColor, q.gradient.endColor, proj)
+					} else {
+						q.background
+					}
+					if hasBorder {
+						let innerCov = if innerRect.IsEmpty() {
+							0.0
+						} else {
+							let dIn = SdfRoundedBox4(px - innerCx, py - innerCy, innerHalfW, innerHalfH, innerRadii)
+							if self.antiAlias {
+								ClampF64(0.5 - dIn, 0.0, 1.0)
+							} else if dIn <= 0.0 {
+								1.0
+							} else {
+								0.0
+							}
+						}
+						if hasBg && innerCov > 0.0 {
+							let fc = ApplyCoverage(fillCol, MinF64(outerCov, innerCov))
+							if fc.a > 0u8 {
+								surface.BlendPixelUnchecked(x, y, fc)
+							}
+						}
+						let borderCov = MaxF64(0.0, outerCov - innerCov)
+						if borderCov > 0.0 {
+							let bc = ApplyCoverage(q.borderColor, borderCov)
+							if bc.a > 0u8 {
+								surface.BlendPixelUnchecked(x, y, bc)
+							}
+						}
+					} else if hasBg {
+						let fc = ApplyCoverage(fillCol, outerCov)
+						if fc.a > 0u8 {
+							surface.BlendPixelUnchecked(x, y, fc)
+						}
+					}
+				}
+				x += 1
+			}
+			y += 1
+		}
+	}
+
+	fun RasterShadow(self, s: SceneShadow, scale: F64, clip: IntClip, var surface: SoftwareSurface) {
+		let base = if scale == 1.0 {
+			s.bounds
+		} else {
+			ScaleRect(s.bounds, scale)
+		}
+		let off = s.offset.Scale(scale)
+		let blur = MaxF64(0.0, s.blurRadius * scale)
+		let spread = s.spread * scale
+		let shifted = base.Translate(off.x, off.y).Expand(spread)
+		if shifted.IsEmpty() {
+			return
+		}
+		let radii = ScaleCorners(s.cornerRadii, scale).Clamped(shifted.width, shifted.height)
+		let pad = MaxF64(1.0, blur * 2.5) + 1.0
+		let bx = RectToIntClip(shifted.Expand(pad), surface.Width(), surface.Height())
+		let x0 = MaxI64(bx.x0, clip.x0)
+		let y0 = MaxI64(bx.y0, clip.y0)
+		let x1 = MinI64(bx.x1, clip.x1)
+		let y1 = MinI64(bx.y1, clip.y1)
+		if x1 <= x0 || y1 <= y0 {
+			return
+		}
+		let cx = shifted.x + shifted.width * 0.5
+		let cy = shifted.y + shifted.height * 0.5
+		let halfW = shifted.width * 0.5
+		let halfH = shifted.height * 0.5
+		let denom = MaxF64(0.7071, blur * 0.70710678)
+
+		var y = y0
+		for y < y1 {
+			let py = y as F64 + 0.5
+			var x = x0
+			for x < x1 {
+				let px = x as F64 + 0.5
+				let d = SdfRoundedBox4(px - cx, py - cy, halfW, halfH, radii)
+				let cov = if blur <= 0.5 {
+					ClampF64(0.5 - d, 0.0, 1.0)
+				} else {
+					ClampF64(0.5 * (1.0 - ErfApprox(d / denom)), 0.0, 1.0)
+				}
+				if cov > 0.002 {
+					let c = ApplyCoverage(s.color, cov)
+					if c.a > 0u8 {
+						surface.BlendPixelUnchecked(x, y, c)
+					}
+				}
+				x += 1
+			}
+			y += 1
+		}
+	}
+}

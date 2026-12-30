@@ -1,0 +1,415 @@
+//! 3-phase GPUI `LayoutTree` (`RequestLayout` Flexbox -> `Prepaint` hitboxes/hover/active -> `Paint`).
+
+/// Computed layout & interaction record for one `Div` node in `LayoutTree`.
+pub struct LayoutNode {
+	pub elementId: U64
+	pub idName: String
+	pub bounds: Rect
+	pub clipBounds: Rect
+	pub focusHandle: ?FocusHandle
+	pub hovered: Bool
+	pub active: Bool
+	pub clicked: Bool
+	pub childIndices: List[I64]
+	pub div: Div
+}
+
+/// 3-phase GPUI element tree (`RequestLayout` -> `Prepaint` -> `Paint`).
+pub struct LayoutTree {
+	nodes: List[LayoutNode]
+	rootIndex: I64
+}
+
+fun ClampMinMax(v: F64, minV: F64, maxV: F64) -> F64 {
+	var res = MaxF64(v, minV)
+	if maxV >= 0.0 {
+		res = MinF64(res, maxV)
+	}
+	MaxF64(0.0, res)
+}
+
+fun MeasureDivIntrinsic(div: Div, availW: F64, availH: F64, textSys: TextSystem) -> Vec2 {
+	let padH = div.padding.Horizontal()
+	let padV = div.padding.Vertical()
+	var contentW = 0.0
+	var contentH = 0.0
+	if div.text.Len() > 0 {
+		let wrapW = if div.width >= 0.0 {
+			MaxF64(0.0, div.width - padH)
+		} else if div.wFull {
+			MaxF64(0.0, availW - padH)
+		} else {
+			0.0
+		}
+		let style = TextRunStyle{
+			fontPx: div.textSize
+			align: div.textAlign
+			wrapWidthPx: wrapW
+			color: div.textColor
+		}
+		let tm = textSys.MeasureTextPx(div.text, style)
+		contentW = tm.x
+		contentH = tm.y
+	}
+	let n = div.children.Len()
+	if n > 0 {
+		let innerAvailW = MaxF64(0.0, (if div.width >= 0.0 { div.width } else { availW }) - padH)
+		let innerAvailH = MaxF64(0.0, (if div.height >= 0.0 {
+			div.height
+		} else {
+			availH
+		}) - padV)
+		var sumMain = 0.0
+		var maxCross = 0.0
+		var i = 0
+		for i < n {
+			let sz = MeasureDivIntrinsic(div.children[i], innerAvailW, innerAvailH, textSys)
+			match div.direction {
+				.Row => {
+					sumMain += sz.x
+					maxCross = MaxF64(maxCross, sz.y)
+				}
+				.Col => {
+					sumMain += sz.y
+					maxCross = MaxF64(maxCross, sz.x)
+				}
+			}
+			i += 1
+		}
+		let gaps = if n > 1 { div.gap * (n - 1) as F64 } else { 0.0 }
+		match div.direction {
+			.Row => {
+				contentW = MaxF64(contentW, sumMain + gaps)
+				contentH = MaxF64(contentH, maxCross)
+			}
+			.Col => {
+				contentW = MaxF64(contentW, maxCross)
+				contentH = MaxF64(contentH, sumMain + gaps)
+			}
+		}
+	}
+	let rawW = if div.wFull {
+		availW
+	} else if div.width >= 0.0 {
+		div.width
+	} else {
+		contentW + padH
+	}
+	let rawH = if div.hFull {
+		availH
+	} else if div.height >= 0.0 {
+		div.height
+	} else {
+		contentH + padV
+	}
+	Vec2.New(ClampMinMax(rawW, div.minW, div.maxW), ClampMinMax(rawH, div.minH, div.maxH))
+}
+
+fun BuildLayoutNode(
+	var nodes: List[LayoutNode],
+	div: Div,
+	bounds: Rect,
+	parentClip: Rect,
+	seed: U64,
+	childIdx: I64,
+	textSys: TextSystem,
+) -> I64 {
+	let elemId = if div.idName.Len() > 0 {
+		HashWidgetId(seed, "div:" + div.idName)
+	} else {
+		HashWidgetId(seed, "div#" + childIdx.ToString())
+	}
+	let myClip = if div.clip {
+		parentClip.Intersect(bounds)
+	} else {
+		parentClip
+	}
+	let idx = nodes.Len()
+	nodes.Push(LayoutNode{
+		elementId: elemId
+		idName: div.idName
+		bounds: bounds
+		clipBounds: myClip
+		focusHandle: .None
+		hovered: false
+		active: false
+		clicked: false
+		childIndices: []
+		div: div
+	})
+
+	let n = div.children.Len()
+	if n == 0 {
+		return idx
+	}
+	let inner = bounds.Inset(div.padding)
+	let isRow = div.direction == .Row
+	let mainAvail = if isRow { inner.width } else { inner.height }
+	let crossAvail = if isRow { inner.height } else { inner.width }
+	let totalGap = if n > 1 { div.gap * (n - 1) as F64 } else { 0.0 }
+
+	let intrMain: List[F64] = List[F64].WithCapacity(n)
+	let intrCross: List[F64] = List[F64].WithCapacity(n)
+	var fixedMain = 0.0
+	var totalGrow = 0.0
+	var i = 0
+	for i < n {
+		let ch = div.children[i]
+		let sz = MeasureDivIntrinsic(ch, inner.width, inner.height, textSys)
+		let m = if isRow {
+			if ch.flexGrow > 0.0 && ch.width < 0.0 && !ch.wFull {
+				0.0
+			} else {
+				sz.x
+			}
+		} else {
+			if ch.flexGrow > 0.0 && ch.height < 0.0 && !ch.hFull {
+				0.0
+			} else {
+				sz.y
+			}
+		}
+		let cr = if isRow { sz.y } else { sz.x }
+		intrMain.Push(m)
+		intrCross.Push(cr)
+		fixedMain += m
+		totalGrow += ch.flexGrow
+		i += 1
+	}
+
+	let freeMain = MaxF64(0.0, mainAvail - totalGap - fixedMain)
+	let finalMain: List[F64] = List[F64].WithCapacity(n)
+	var usedMain = totalGap
+	i = 0
+	for i < n {
+		let ch = div.children[i]
+		let growShare = if totalGrow > 0.0 && ch.flexGrow > 0.0 {
+			freeMain * (ch.flexGrow / totalGrow)
+		} else {
+			0.0
+		}
+		var m = intrMain[i] + growShare
+		m = if isRow {
+			ClampMinMax(m, ch.minW, ch.maxW)
+		} else {
+			ClampMinMax(m, ch.minH, ch.maxH)
+		}
+		finalMain.Push(m)
+		usedMain += m
+		i += 1
+	}
+
+	let leftover = MaxF64(0.0, mainAvail - usedMain)
+	var mainCursor = 0.0
+	var stepGap = div.gap
+	match div.justify {
+		.Start => mainCursor = 0.0
+		.Center => mainCursor = leftover * 0.5
+		.End => mainCursor = leftover
+		.SpaceBetween => {
+			if n > 1 {
+				stepGap = div.gap + leftover / (n - 1) as F64
+			}
+		}
+	}
+
+	let childIds: List[I64] = List[I64].WithCapacity(n)
+	i = 0
+	for i < n {
+		let ch = div.children[i]
+		let m = finalMain[i]
+		let hasExplicitCross = if isRow {
+			ch.height >= 0.0 || ch.hFull
+		} else {
+			ch.width >= 0.0 || ch.wFull
+		}
+		let crossSize = match div.itemsAlign {
+			.Stretch => {
+				if hasExplicitCross {
+					intrCross[i]
+				} else if isRow {
+					ClampMinMax(crossAvail, ch.minH, ch.maxH)
+				} else {
+					ClampMinMax(crossAvail, ch.minW, ch.maxW)
+				}
+			}
+			.Start => intrCross[i]
+			.Center => intrCross[i]
+			.End => intrCross[i]
+		}
+		let crossOffset = match div.itemsAlign {
+			.Start => 0.0
+			.Stretch => 0.0
+			.Center => MaxF64(0.0, (crossAvail - crossSize) * 0.5)
+			.End => MaxF64(0.0, crossAvail - crossSize)
+		}
+		let childRect = if isRow {
+			Rect.New(inner.x + mainCursor, inner.y + crossOffset, m, crossSize)
+		} else {
+			Rect.New(inner.x + crossOffset, inner.y + mainCursor, crossSize, m)
+		}
+		let cIdx = BuildLayoutNode(var nodes, ch, childRect, myClip, elemId, i, textSys)
+		childIds.Push(cIdx)
+		mainCursor += m + stepGap
+		i += 1
+	}
+	var cur = nodes[idx]
+	cur.childIndices = childIds
+	nodes[idx] = cur
+	idx
+}
+
+def LayoutTree {
+	/// Phase 1 (`RequestLayout`): Computes Flexbox bounds for the entire `Div` subtree.
+	pub fun RequestLayout(root: Div, viewport: Rect, textSys: TextSystem) -> LayoutTree {
+		var nodes: List[LayoutNode] = List[LayoutNode].WithCapacity(16)
+		let rootSz = MeasureDivIntrinsic(root, viewport.width, viewport.height, textSys)
+		let rootBounds = Rect.New(viewport.x, viewport.y, rootSz.x, rootSz.y)
+		let rootIdx = BuildLayoutNode(var nodes, root, rootBounds, viewport, 0u64, 0, textSys)
+		LayoutTree{ nodes: nodes; rootIndex: rootIdx }
+	}
+
+	/// Phase 2 (`Prepaint`): Registers focus nodes, hit-tests pointer, updates hover/active,
+	/// and triggers `OnClick` callbacks. Returns `(hoveredElementId, activeElementId)`.
+	pub fun Prepaint(var self, input: GuiInput, prevActiveId: U64, var focusTree: FocusTree) -> struct(U64, U64) {
+		focusTree.ResetFrame()
+		self.RegisterFocusRec(self.rootIndex, .None, var focusTree)
+
+		var topHitIdx = -1
+		var i = self.nodes.Len() - 1
+		for i >= 0 {
+			let node = self.nodes[i]
+			let interactive = node.div.hasHoverBg || node.div.hasActiveBg || node.div.focusable ||
+				(match node.div.onClick {
+				.Some(_) => true
+				.None => false
+			})
+			if interactive && node.bounds.Contains(input.mousePos) && node.clipBounds.Contains(input.mousePos) {
+				topHitIdx = i
+				break
+			}
+			i -= 1
+		}
+
+		var hoveredId = 0u64
+		var activeId = prevActiveId
+		if topHitIdx >= 0 {
+			var hit = self.nodes[topHitIdx]
+			hit.hovered = true
+			hoveredId = hit.elementId
+			if input.mousePressed {
+				activeId = hit.elementId
+				match hit.focusHandle {
+					.Some(fh) => _ = focusTree.Focus(fh)
+					.None => {}
+				}
+			}
+			if activeId == hit.elementId && input.mouseDown {
+				hit.active = true
+			}
+			let clicked = input.mouseReleased &&
+				(activeId == hit.elementId || (input.mousePressed && input.mouseReleased))
+			if clicked {
+				hit.clicked = true
+				self.nodes[topHitIdx] = hit
+				match hit.div.onClick {
+					.Some(cb) => cb()
+					.None => {}
+				}
+			} else {
+				self.nodes[topHitIdx] = hit
+			}
+		}
+		.(hoveredId, activeId)
+	}
+
+	fun RegisterFocusRec(var self, idx: I64, parentFocus: ?FocusHandle, var focusTree: FocusTree) {
+		if idx < 0 || idx >= self.nodes.Len() {
+			return
+		}
+		var node = self.nodes[idx]
+		var nextParent = parentFocus
+		if node.div.focusable {
+			let fh = focusTree.RegisterWithId(node.elementId, parentFocus, node.div.focusContext, true)
+			node.focusHandle = .Some(fh)
+			self.nodes[idx] = node
+			nextParent = .Some(fh)
+		}
+		var i = 0
+		for i < node.childIndices.Len() {
+			self.RegisterFocusRec(node.childIndices[i], nextParent, var focusTree)
+			i += 1
+		}
+	}
+
+	/// Phase 3 (`Paint`): Emits all `Scene` primitives for the laid-out tree.
+	pub fun Paint(self, var scene: Scene, textSys: TextSystem) {
+		if self.rootIndex >= 0 && self.rootIndex < self.nodes.Len() {
+			self.PaintRec(self.rootIndex, var scene, textSys)
+		}
+	}
+
+	fun PaintRec(self, idx: I64, var scene: Scene, textSys: TextSystem) {
+		let node = self.nodes[idx]
+		let d = node.div
+		if d.zLayer != 0 {
+			scene.PushLayer(d.zLayer)
+		}
+		if d.hasShadow {
+			scene.PaintShadow(node.bounds, d.cornerRadii, d.shadow)
+		}
+		var effBg = d.bg
+		if node.active && d.hasActiveBg {
+			effBg = d.activeBg
+		} else if node.hovered && d.hasHoverBg {
+			effBg = d.hoverBg
+		}
+		scene.InsertQuad(SceneQuad{
+			bounds: node.bounds
+			background: effBg
+			gradient: d.bgGradient
+			borderColor: d.borderColor
+			borderWidths: d.borderWidths
+			cornerRadii: d.cornerRadii
+		})
+		if d.clip {
+			scene.PushClip(node.bounds)
+		}
+		if d.text.Len() > 0 {
+			let inner = node.bounds.Inset(d.padding)
+			let style = TextRunStyle{
+				fontPx: d.textSize
+				align: d.textAlign
+				wrapWidthPx: inner.width
+				color: d.textColor
+			}
+			_ = textSys.PaintTextToScene(var scene, Vec2.New(inner.x, inner.y), d.text, style)
+		}
+		var i = 0
+		for i < node.childIndices.Len() {
+			self.PaintRec(node.childIndices[i], var scene, textSys)
+			i += 1
+		}
+		if d.clip {
+			scene.PopClip()
+		}
+		if d.zLayer != 0 {
+			scene.PopLayer()
+		}
+	}
+
+	pub fun NodeCount(self) -> I64 {
+		self.nodes.Len()
+	}
+
+	pub fun FindNodeById(self, id: String) -> ?LayoutNode {
+		var i = 0
+		for i < self.nodes.Len() {
+			if self.nodes[i].idName == id {
+				return .Some(self.nodes[i])
+			}
+			i += 1
+		}
+		.None
+	}
+}

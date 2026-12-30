@@ -1,0 +1,90 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Bench
+fun BenchGpuiUniformList100k(b: ^testing.Bench) {
+	let theme = DesignTheme.Default()
+	let bounds = Rect.New(0.0, 0.0, 400.0, 560.0)
+	var st = UniformListState.New(100_000, 28.0, 560.0).WithOverscan(2)
+	st.SelectAndScrollTo(50_000)
+	let list = UniformList.New(bounds, st)
+	let sceneBox = box Scene.New(bounds)
+	b.Iter { =>
+		sceneBox.Reset(bounds)
+		let painted = list.PaintUniformList(var *sceneBox, (idx: I64, rect: Rect, selected: Bool, var sc: Scene) => {
+			let bg = if selected {
+				theme.selectionFocused
+			} else if idx % 2 == 1 {
+				theme.rowAlt
+			} else {
+				theme.canvasBg
+			}
+			sc.InsertQuad(SceneQuad{ bounds: rect; background: bg; cornerRadii: Corners.All(4.0) })
+		})
+		b.Keep(painted)
+	}
+}
+
+@Bench
+fun BenchGpuiDivLayoutAndPaint(b: ^testing.Bench) {
+	let theme = DesignTheme.Default()
+	let win = GpuiWindow.WithTheme(800.0, 600.0, theme)
+	b.Iter { =>
+		win.BeginFrame(GuiInput.New().WithMousePos(80.0, 44.0))
+		let root = Div.New()
+			.WFull()
+			.HFull()
+			.FlexRow()
+			.Bg(theme.windowBg)
+			.Child(Div.New()
+				.W(220.0)
+				.HFull()
+				.FlexCol()
+				.Padding(12.0)
+				.Gap(6.0)
+				.Bg(theme.sidebarBg)
+				.Child(Div.New().H(28.0).Bg(theme.selectionFocused).Rounded(6.0).Text("Inbox"))
+				.Child(Div.New().H(28.0).HoverBg(theme.controlHover).Rounded(6.0).Text("Starred"))
+				.Child(Div.New().H(28.0).HoverBg(theme.controlHover).Rounded(6.0).Text("Archive")))
+			.Child(Div.New()
+				.FlexGrow(1.0)
+				.HFull()
+				.FlexCol()
+				.Padding(16.0)
+				.Gap(12.0)
+				.Bg(theme.canvasBg)
+				.Child(Div.New().H(40.0).Bg(theme.toolbarBg).Rounded(8.0).Border(1.0, theme.hairline))
+				.Child(Div.New().FlexGrow(1.0).Bg(theme.surfaceElevated).Rounded(8.0).ShadowSm()))
+		let sc = win.RenderFrame(root)
+		b.Keep(sc.Len())
+	}
+}
+
+@Bench
+fun BenchGpuiSceneGpuEncode(b: ^testing.Bench) {
+	let theme = DesignTheme.Default()
+	let bounds = Rect.New(0.0, 0.0, 800.0, 600.0)
+	var scene = Scene.New(bounds)
+	var i = 0
+	for i < 32 {
+		let r = Rect.New(16.0, 16.0 + i as F64 * 18.0, 768.0, 16.0)
+		scene.PaintQuad(
+			r,
+			if i % 2 == 0 {
+				theme.canvasBg
+			} else {
+				theme.rowAlt
+			},
+			Corners.All(4.0),
+			theme.hairline,
+			Edges.All(1.0),
+		)
+		i += 1
+	}
+	let enc = SceneGpuEncoder.New()
+	b.Iter { =>
+		let data = enc.Encode(scene)
+		b.Keep(data.quads.Len() + data.batches.Len())
+	}
+}

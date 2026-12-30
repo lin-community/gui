@@ -1,0 +1,455 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestButtonHoverActiveClickLifecycle(t: ^testing.Test) {
+	let ui = UiContext.New(320.0, 200.0)
+	let btnId = ui.MakeId("btn:Save")
+
+	ui.BeginFrame(GuiInput.New())
+	let c1 = ui.ButtonSized("Save", 100.0, 30.0)
+	_ = ui.EndFrame()
+	t.Assert(!c1, "Not clicked when idle")
+	t.Equal(ui.HoveredId(), 0u64)
+	t.Equal(ui.ActiveId(), 0u64)
+
+	ui.BeginFrame(GuiInput.New().WithMouse(50.0, 15.0, false))
+	let c2 = ui.ButtonSized("Save", 100.0, 30.0)
+	_ = ui.EndFrame()
+	t.Assert(!c2, "Not clicked on hover alone")
+	t.Equal(ui.HoveredId(), btnId)
+	t.Equal(ui.ActiveId(), 0u64)
+
+	ui.BeginFrame(GuiInput.New().WithMouse(50.0, 15.0, true))
+	let c3 = ui.ButtonSized("Save", 100.0, 30.0)
+	let activeDuringPress = ui.ActiveId()
+	_ = ui.EndFrame()
+	t.Assert(!c3, "Not clicked while still held down")
+	t.Equal(activeDuringPress, btnId)
+	t.Equal(ui.FocusedId(), btnId)
+
+	ui.BeginFrame(GuiInput.New().WithMouse(50.0, 15.0, false))
+	let c4 = ui.ButtonSized("Save", 100.0, 30.0)
+	_ = ui.EndFrame()
+	t.Assert(c4, "Clicked on release inside button")
+	t.Equal(ui.ActiveId(), 0u64)
+
+	ui.BeginFrame(GuiInput.New().WithMouse(50.0, 15.0, true))
+	_ = ui.ButtonSized("Save", 100.0, 30.0)
+	_ = ui.EndFrame()
+
+	ui.BeginFrame(GuiInput.New().WithMouse(250.0, 150.0, false))
+	let c6 = ui.ButtonSized("Save", 100.0, 30.0)
+	_ = ui.EndFrame()
+	t.Assert(!c6, "Releasing outside button must cancel click")
+
+	ui.BeginFrame(GuiInput.New().WithKey(.Enter))
+	let c7 = ui.ButtonSized("Save", 100.0, 30.0)
+	_ = ui.EndFrame()
+	t.Assert(c7, "Focused button activates on Enter")
+}
+
+@Test
+fun TestCheckboxRadioSliderTextInputAndTabs(t: ^testing.Test) {
+	let ui = UiContext.New(300.0, 300.0)
+	var enabled = false
+	var mode = 0
+
+	ui.BeginFrame(GuiInput.New())
+	let chkInit = ui.CheckboxEx("Enable Audio", enabled)
+	_ = ui.RadioButton("Low", mode == 0)
+	_ = ui.RadioButton("High", mode == 1)
+	_ = ui.EndFrame()
+
+	let chkCenter = chkInit.rect.Center()
+	ui.BeginFrame(GuiInput.New().WithClick(chkCenter.x, chkCenter.y))
+	enabled = ui.Checkbox("Enable Audio", enabled)
+	_ = ui.RadioButton("Low", mode == 0)
+	if ui.RadioButton("High", mode == 1) {
+		mode = 1
+	}
+	_ = ui.EndFrame()
+	t.Assert(enabled, "Checkbox toggled true on click")
+
+	ui.BeginFrame(GuiInput.New().WithClick(30.0, chkInit.rect.height * 2.5))
+	enabled = ui.Checkbox("Enable Audio", enabled)
+	if ui.RadioButton("Low", mode == 0) {
+		mode = 0
+	}
+	if ui.RadioButton("High", mode == 1) {
+		mode = 1
+	}
+	_ = ui.EndFrame()
+	t.Equal(mode, 1)
+
+	let sUi = UiContext.New(200.0, 120.0)
+	var vol = 20.0
+
+	sUi.BeginFrame(GuiInput.New())
+	let s0 = sUi.SliderEx("Volume", vol, 0.0, 100.0)
+	_ = sUi.EndFrame()
+	let trackY = s0.rect.Bottom() - 8.0
+
+	sUi.BeginFrame(GuiInput.New().WithMouse(150.0, trackY, true))
+	vol = sUi.Slider("Volume", vol, 0.0, 100.0)
+	_ = sUi.EndFrame()
+	t.Assert(ApproxEq(vol, 75.0, 1.0), "Slider jumps to 75 on press")
+
+	sUi.BeginFrame(GuiInput.New().WithMouse(100.0, 110.0, true))
+	vol = sUi.Slider("Volume", vol, 0.0, 100.0)
+	_ = sUi.EndFrame()
+	t.Assert(ApproxEq(vol, 50.0, 1.0), "Slider continues dragging vertically outside track")
+
+	sUi.BeginFrame(GuiInput.New().WithMouse(100.0, 110.0, false).WithKey(.Right))
+	vol = sUi.Slider("Volume", vol, 0.0, 100.0)
+	_ = sUi.EndFrame()
+	t.Assert(ApproxEq(vol, 55.0, 0.5), "Slider increments on Right arrow")
+
+	sUi.BeginFrame(GuiInput.New().WithKey(.Home))
+	vol = sUi.Slider("Volume", vol, 0.0, 100.0)
+	_ = sUi.EndFrame()
+	t.Assert(ApproxEq(vol, 0.0, 0.01), "Slider Home sets min")
+
+	let tUi = UiContext.New(260.0, 100.0)
+	var name = ""
+
+	tUi.BeginFrame(GuiInput.New())
+	let ti0 = tUi.TextInputEx("name", name, "Enter name...")
+	_ = tUi.EndFrame()
+
+	tUi.BeginFrame(GuiInput.New().WithClick(ti0.rect.CenterX(), ti0.rect.CenterY()).WithText("Lin!"))
+	let ti1 = tUi.TextInputEx("name", name, "Enter name...")
+	_ = tUi.EndFrame()
+	name = ti1.value
+	t.Equal(name, "Lin!")
+	t.Assert(ti1.changed, "TextInput reports changed")
+	t.Equal(ti1.cursor, 4)
+
+	tUi.BeginFrame(GuiInput.New().WithKey(.Backspace))
+	let ti2 = tUi.TextInputEx("name", name, "Enter name...")
+	_ = tUi.EndFrame()
+	name = ti2.value
+	t.Equal(name, "Lin")
+	t.Equal(ti2.cursor, 3)
+
+	tUi.BeginFrame(GuiInput.New().WithKey(.Left).WithText("X"))
+	let ti3 = tUi.TextInputEx("name", name, "Enter name...")
+	_ = tUi.EndFrame()
+	name = ti3.value
+	t.Equal(name, "LiXn")
+
+	tUi.BeginFrame(GuiInput.New().WithKey(.Enter))
+	let ti4 = tUi.TextInputEx("name", name, "Enter name...")
+	_ = tUi.EndFrame()
+	t.Assert(ti4.submitted, "TextInput Enter sets submitted")
+
+	let tabUi = UiContext.New(300.0, 80.0)
+	let tabLabels: List[String] = ["Home", "Files", "Settings"]
+	var activeTab = 0
+
+	tabUi.BeginFrame(GuiInput.New().WithClick(150.0, 14.0))
+	activeTab = tabUi.Tabs("main", tabLabels, activeTab)
+	_ = tabUi.EndFrame()
+	t.Equal(activeTab, 1)
+
+	tabUi.BeginFrame(GuiInput.New().WithClick(250.0, 14.0))
+	activeTab = tabUi.Tabs("main", tabLabels, activeTab)
+	_ = tabUi.EndFrame()
+	t.Equal(activeTab, 2)
+}
+
+@Test
+fun TestFocusTabCycling(t: ^testing.Test) {
+	let ui = UiContext.New(240.0, 200.0)
+	let id1 = ui.MakeId("btn:First")
+	let id2 = ui.MakeId("btn:Second")
+	let id3 = ui.MakeId("btn:Third")
+
+	ui.BeginFrame(GuiInput.New())
+	_ = ui.Button("First")
+	_ = ui.Button("Second")
+	_ = ui.Button("Third")
+	_ = ui.EndFrame()
+	t.Equal(ui.FocusedId(), 0u64)
+
+	ui.BeginFrame(GuiInput.New().WithKey(.Tab))
+	_ = ui.Button("First")
+	_ = ui.Button("Second")
+	_ = ui.Button("Third")
+	_ = ui.EndFrame()
+	t.Equal(ui.FocusedId(), id1)
+
+	ui.BeginFrame(GuiInput.New().WithKey(.Tab))
+	_ = ui.Button("First")
+	_ = ui.Button("Second")
+	_ = ui.Button("Third")
+	_ = ui.EndFrame()
+	t.Equal(ui.FocusedId(), id2)
+
+	ui.BeginFrame(GuiInput.New().WithKey(.Tab))
+	_ = ui.Button("First")
+	_ = ui.Button("Second")
+	_ = ui.Button("Third")
+	_ = ui.EndFrame()
+	t.Equal(ui.FocusedId(), id3)
+
+	ui.BeginFrame(GuiInput.New().WithKey(.Tab))
+	_ = ui.Button("First")
+	_ = ui.Button("Second")
+	_ = ui.Button("Third")
+	_ = ui.EndFrame()
+	t.Equal(ui.FocusedId(), id1)
+
+	ui.BeginFrame(GuiInput.New().WithKeyMod(.Tab, true, false, false))
+	_ = ui.Button("First")
+	_ = ui.Button("Second")
+	_ = ui.Button("Third")
+	_ = ui.EndFrame()
+	t.Equal(ui.FocusedId(), id3)
+}
+
+@Test
+fun TestScrollAreaWheelClampingAndClippedHitTesting(t: ^testing.Test) {
+	let ui = UiContext.New(240.0, 200.0)
+	let clickedIdx = box IntCell{ value: -1 }
+
+	ui.BeginFrame(GuiInput.New())
+	let s1 = ui.ScrollArea("items", 80.0) { =>
+		var i = 0
+		for i < 8 {
+			ui.PushIdInt(i)
+			if ui.Button("Row " + i.ToString()) {
+				clickedIdx.value = i
+			}
+			ui.PopId()
+			i += 1
+		}
+	}
+	let dl1 = ui.EndFrame()
+	t.Assert(s1.contentHeight > 80.0, "Scroll content overflows viewport")
+	t.Assert(s1.maxScrollY > 100.0, "Positive maxScrollY")
+	t.Equal(dl1.ClipDepth(), 0)
+
+	clickedIdx.value = -1
+	ui.BeginFrame(GuiInput.New().WithClick(60.0, 15.0))
+	_ = ui.ScrollArea("items", 80.0) { =>
+		var i = 0
+		for i < 8 {
+			ui.PushIdInt(i)
+			if ui.Button("Row " + i.ToString()) {
+				clickedIdx.value = i
+			}
+			ui.PopId()
+			i += 1
+		}
+	}
+	_ = ui.EndFrame()
+	t.Equal(clickedIdx.value, 0)
+
+	clickedIdx.value = -1
+	ui.BeginFrame(GuiInput.New().WithClick(60.0, 120.0))
+	_ = ui.ScrollArea("items", 80.0) { =>
+		var i = 0
+		for i < 8 {
+			ui.PushIdInt(i)
+			if ui.Button("Row " + i.ToString()) {
+				clickedIdx.value = i
+			}
+			ui.PopId()
+			i += 1
+		}
+	}
+	_ = ui.EndFrame()
+	t.Equal(clickedIdx.value, -1)
+
+	ui.BeginFrame(GuiInput.New().WithMousePos(60.0, 40.0).WithScroll(0.0, 60.0))
+	let s3 = ui.ScrollArea("items", 80.0) { =>
+		var i = 0
+		for i < 8 {
+			ui.PushIdInt(i)
+			_ = ui.Button("Row " + i.ToString())
+			ui.PopId()
+			i += 1
+		}
+	}
+	_ = ui.EndFrame()
+	t.Assert(ApproxEq(s3.offset.y, 60.0, 0.01), "ScrollArea scrolled down 60px")
+
+	ui.BeginFrame(GuiInput.New().WithMousePos(60.0, 40.0).WithScroll(0.0, 9999.0))
+	let s4 = ui.ScrollArea("items", 80.0) { =>
+		var i = 0
+		for i < 8 {
+			ui.PushIdInt(i)
+			_ = ui.Button("Row " + i.ToString())
+			ui.PopId()
+			i += 1
+		}
+	}
+	_ = ui.EndFrame()
+	t.Assert(ApproxEq(s4.offset.y, s4.maxScrollY, 0.01), "Overscroll clamps to maxScrollY")
+}
+
+@Test
+fun TestExtendedWidgetsTextEditingLinesAndRoundedRects(t: ^testing.Test) {
+	let ui = UiContext.New(320.0, 220.0)
+	let leftClicks = box IntCell{ value: 0 }
+	let rightClicks = box IntCell{ value: 0 }
+	let cols: List[SizeSpec] = [.Flex(1.0), .Flex(1.0)]
+
+	ui.BeginFrame(GuiInput.New().WithClick(240.0, 70.0))
+	ui.FillBackground()
+	ui.BeginFlexHStack(cols, 10.0, .Stretch, 180.0)
+	_ = ui.Card("Left", 180.0) { =>
+		_ = ui.MutedLabel("Status")
+		ui.PushId("left")
+		if ui.Button("Run") {
+			leftClicks.value += 1
+		}
+		ui.PopId()
+	}
+	_ = ui.Card("Right", 180.0) { =>
+		_ = ui.Label("Actions")
+		ui.PushId("right")
+		if ui.Button("Run") {
+			rightClicks.value += 1
+		}
+		ui.PopId()
+	}
+	_ = ui.EndLayout()
+	let dl = ui.EndFrame()
+	t.Equal(leftClicks.value, 0)
+	t.Equal(rightClicks.value, 1)
+	t.Assert(dl.Len() > 8, "Cards and buttons emit draw commands")
+
+	let tUi = UiContext.New(240.0, 120.0)
+	var text = "abcd"
+	tUi.BeginFrame(GuiInput.New())
+	let r0 = tUi.TextInputEx("edit", text, "placeholder")
+	_ = tUi.EndFrame()
+
+	tUi.BeginFrame(GuiInput.New().WithClick(r0.rect.CenterX(), r0.rect.CenterY()).WithKey(.Home).WithKey(.Delete))
+	let r1 = tUi.TextInputEx("edit", text, "placeholder")
+	_ = tUi.EndFrame()
+	text = r1.value
+	t.Equal(text, "bcd")
+	t.Equal(r1.cursor, 0)
+
+	tUi.BeginFrame(GuiInput.New().WithKey(.End).WithText("!"))
+	let r2 = tUi.TextInputEx("edit", text, "placeholder")
+	_ = tUi.EndFrame()
+	text = r2.value
+	t.Equal(text, "bcd!")
+	t.Equal(r2.cursor, 4)
+
+	tUi.BeginFrame(GuiInput.New().WithKey(.Escape))
+	_ = tUi.TextInputEx("edit", text, "placeholder")
+	_ = tUi.EndFrame()
+	t.Equal(tUi.FocusedId(), 0u64)
+
+	let bg = Color.Black()
+	var surf = SoftwareSurface.NewFilled(80, 60, bg)
+	var gfx = DrawList.New()
+	gfx.FillRoundedRect(Rect.New(10.0, 10.0, 30.0, 20.0), 8.0, Color.Cyan())
+	gfx.Line(Vec2.New(0.0, 50.0), Vec2.New(40.0, 50.0), Color.Yellow(), 2.0)
+	gfx.Text(Vec2.New(45.0, 5.0), "A\nB", Color.White(), 2)
+	surf.Render(gfx)
+
+	t.Assert(surf.GetPixel(25, 20) == Color.Cyan(), "Rounded rect center is filled")
+	t.Assert(surf.GetPixel(10, 10) == bg, "Rounded rect outer corner pixel is trimmed")
+	t.Assert(surf.GetPixel(20, 50) == Color.Yellow(), "Line pixel rendered")
+	t.Assert(surf.CountNonBackgroundInRect(Rect.New(45.0, 5.0, 14.0, 16.0), bg) > 10, "Scaled text line 1 rendered")
+	t.Assert(surf.CountNonBackgroundInRect(Rect.New(45.0, 21.0, 14.0, 16.0), bg) > 10, "Scaled text line 2 rendered")
+}
+
+fun BuildBenchmarkUiScene(ui: UiContext) -> DrawList {
+	ui.BeginFrame(GuiInput.New().WithMousePos(40.0, 80.0))
+	ui.FillBackground()
+	ui.BeginPadding(EdgeInsets.All(8.0))
+	_ = ui.Panel("Bench Panel", 200.0) { =>
+		_ = ui.Heading("Benchmark")
+		_ = ui.ProgressBar(0.5)
+		_ = ui.Checkbox("Option A", true)
+		_ = ui.Checkbox("Option B", false)
+		_ = ui.Slider("Volume", 0.4, 0.0, 1.0)
+		_ = ui.TextInput("name", "Lin GUI", "Type...")
+		_ = ui.Button("Apply")
+		_ = ui.PrimaryButton("Save")
+	}
+	_ = ui.EndLayout()
+	ui.EndFrame()
+}
+
+@Bench
+fun BenchGuiFrameBuild(b: ^testing.Bench) {
+	let ui = UiContext.New(320.0, 240.0)
+	_ = BuildBenchmarkUiScene(ui)
+	b.Iter { =>
+		let dl = BuildBenchmarkUiScene(ui)
+		b.Keep(dl.Len())
+	}
+}
+
+@Bench
+fun BenchGuiFrameBuildInto(b: ^testing.Bench) {
+	let ui = UiContext.New(320.0, 240.0)
+	let dst = box DrawList.New()
+	ui.BeginFrame(GuiInput.New().WithMousePos(40.0, 80.0))
+	ui.FillBackground()
+	ui.BeginPadding(EdgeInsets.All(8.0))
+	_ = ui.Panel("Bench Panel", 200.0) { =>
+		_ = ui.Heading("Benchmark")
+		_ = ui.ProgressBar(0.5)
+		_ = ui.Checkbox("Option A", true)
+		_ = ui.Checkbox("Option B", false)
+		_ = ui.Slider("Volume", 0.4, 0.0, 1.0)
+		_ = ui.TextInput("name", "Lin GUI", "Type...")
+		_ = ui.Button("Apply")
+		_ = ui.PrimaryButton("Save")
+	}
+	_ = ui.EndLayout()
+	ui.EndFrameInto(var *dst)
+	b.Iter { =>
+		ui.BeginFrame(GuiInput.New().WithMousePos(40.0, 80.0))
+		ui.FillBackground()
+		ui.BeginPadding(EdgeInsets.All(8.0))
+		_ = ui.Panel("Bench Panel", 200.0) { =>
+			_ = ui.Heading("Benchmark")
+			_ = ui.ProgressBar(0.5)
+			_ = ui.Checkbox("Option A", true)
+			_ = ui.Checkbox("Option B", false)
+			_ = ui.Slider("Volume", 0.4, 0.0, 1.0)
+			_ = ui.TextInput("name", "Lin GUI", "Type...")
+			_ = ui.Button("Apply")
+			_ = ui.PrimaryButton("Save")
+		}
+		_ = ui.EndLayout()
+		ui.EndFrameInto(var *dst)
+		b.Keep((*dst).Len())
+	}
+}
+
+@Bench
+fun BenchGuiFrameBuildUncached(b: ^testing.Bench) {
+	let ui = UiContext.New(320.0, 240.0)
+	_ = BuildBenchmarkUiScene(ui)
+	b.Iter { =>
+		ui.InvalidateLayout()
+		let dl = BuildBenchmarkUiScene(ui)
+		b.Keep(dl.Len())
+	}
+}
+
+@Bench
+fun BenchGuiSoftwareRaster(b: ^testing.Bench) {
+	let theme = Theme.Dark()
+	let ui = UiContext.WithTheme(320.0, 240.0, theme)
+	let holder = box PairedSurf{ surf: SoftwareSurface.NewFilled(320, 240, theme.background) }
+	let dl = BuildBenchmarkUiScene(ui)
+	b.SetBytes(320 * 240 * 4)
+	b.Iter { =>
+		holder.surf.Clear(theme.background)
+		holder.surf.Render(dl)
+		b.Keep(holder.surf.GetPixelU32(160, 120))
+	}
+}

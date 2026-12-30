@@ -1,14 +1,24 @@
 # gui
 
-面向 [Lin](https://github.com/linlang-dev/lin) 编程语言的纯 Lin、渲染器无关的即时模式跨平台 GUI 库。
+面向 [Lin](https://github.com/linlang-dev/lin) 编程语言的纯 Lin GPUI 范式直连 UI 核心引擎与即时模式跨平台 GUI 库。
 
-100% `[pure]` —— 零 FFI、零 GPU 依赖。唯一依赖为纯 Lin 的 `lin-community/draw2d`（`>=0.2.2`），复用其 SIMD `ClearAll`/`FillRect`/`BlendRect`、SDF 抗锯齿图元（`FillRoundedRectAA` / `DrawLineAA`）、共享 5x7 位图字模表、RGBA 色彩打包与 Porter-Duff Alpha 混合以及 Netpbm PPM 导出器。在 native、`wasm32-wasi` 与 `js` 目标上行为一致；既可将录制的 `DrawList` 转发至 OpenGL、Vulkan、SDL3、Raylib 或 HTML5 Canvas2D，也可通过内置 `SoftwareSurface` 直接光栅化为 RGBA 像素。
+100% `[pure]` —— 零 FFI、零 GPU 强依赖。基于纯 Lin 的 `lin-community/draw2d`（`>=0.2.2`）、`lin-community/font`（`>=0.1.8`）与 `lin-community/text`（`>=0.1.4`），在 native 与 `wasm32-wasi` 上 0 警告编译通过。同时提供 GPUI 范式声明式 `Div` / `Scene` / `GpuiWindow` / `UniformList` 引擎、macOS Native Crisp 默认主题与完全向后兼容的即时模式 `UiContext` 控件集。
 
 [English](README.md) | 简体中文
 
 ## 功能特性
 
-- **几何与主题（`src/geometry.lin`、`src/theme.lin`）**：
+- **macOS Native Crisp 主题系统（`src/macos_theme.lin`、`src/theme.lin`）**：
+  - 42 Token `DesignTheme`，默认即 `DesignTheme.MacOsLight()`（`#F5F5F7` 侧边栏、`#FFFFFF` 画布、`#007AFF` 强调色、柔和多层 `ShadowSpec`、`CornerRadii`、`SpacingScale`、`TypographyScale`），内置 `MacOsDark()`（Graphite `#1E1E1E`）、`AcornForest(dark)`、`LinCyan(dark)`、`EveronObsidian()` 与 `WithAccent(c)`，并为旧版 `Theme` 增量提供 `MacOsLight()` / `MacOsDark()`。
+- **GPUI 6 图元 `Scene` 与双后端（`src/scene.lin`、`src/scene_style.lin`、`src/scene_render.lin`、`src/scene_render_prims.lin`、`src/scene_gpu.lin`）**：
+  - 6 类 GPUI 图元（`SceneQuad`、`SceneShadow`、`SceneUnderline`、`SceneMonochromeSprite`、`ScenePolychromeSprite`、`ScenePath`），支持 `Corners`、`Edges`、`LinearGradient`、裁剪栈、z 轴分层（`PushLayer`/`PopLayer`）与 `MAX_SCENE_PRIMITIVES = 131_072` 防护上限。
+  - 纯 Lin 解析式 SDF 抗锯齿 `SceneSoftwareRenderer`（`RenderScene`、`RenderSceneDirty` 脏矩形像素等价裁剪）与 `SceneGpuEncoder` 实例打包 + WGSL 实例化着色器（`QUAD_SHADOW_WGSL`、`SPRITE_ATLAS_WGSL`）。
+- **TrueType + CJK 字形图集桥接（`src/text_atlas.lin`、`src/text_atlas_native.lin`、`src/text_atlas_wasm.lin`）**：
+  - `TextSystem` 封装 `font.Font` + Skyline `text.GlyphAtlas`（多线程）及无锁 `wasm32-wasi` TrueType 图集，支持 ASCII + CJK 换行/对齐/省略号截断，无字体资产时优雅回退至 5x7 位图字体。
+- **GPUI 混合核心架构（`src/gpui_core.lin`、`src/gpui_focus.lin`、`src/gpui_div.lin`、`src/gpui_layout.lin`、`src/gpui_list.lin`）**：
+  - `EntityStore`（代际句柄、`MarkDirty`/`ConsumeDirty`、`ObserverId`）、`GpuiWindow`（`BeginFrame` -> `Layout` -> `Prepaint` -> `Paint` -> `Scene`）、`FocusTree` + `Keymap`（Capture -> Bubble 双阶段分发与 `StopPropagation`、Tab/Shift-Tab 焦点导航）。
+  - 声明式 Tailwind/GPUI 风格 `Div` 链式构造器 + 三阶段 `LayoutTree`；`UniformList` O(visible) 虚拟列表（**100,000 行约 3.1 us/帧**）。
+- **几何与经典即时模式主题（`src/geometry.lin`、`src/theme.lin`）**：
   - `Vec2`、`Rect`（`Intersect`、`Inset`、`Expand`、`Translate`、`Contains`）、`EdgeInsets`。
   - `Color`（RGBA8、`0xRRGGBBAA` 打包、Porter-Duff 直通 Alpha 混合、`Lerp`、CSS `#RGB`/`#RGBA`/`#RRGGBB`/`#RRGGBBAA` 解析）。
   - `Theme.Dark()` 与 `Theme.Light()` 预设，支持自定义强调色、间距、内边距、圆角半径与字号缩放，以及无分配 `ThemeRole` 查询。
@@ -37,14 +47,16 @@
 | 包 | 版本 | 纯 Lin | 复用能力 |
 | :--- | :--- | :--- | :--- |
 | `lin-community/draw2d` | `>=0.2.2` | 是 | SIMD `ClearAll`/`FillRect`/SWAR `BlendRect`、SDF 抗锯齿圆角矩形与线段（`*AA`）、5x7 位图字模表、RGBA 打包与 Porter-Duff Alpha 混合、Netpbm P3/P6 导出 |
+| `lin-community/font` | `>=0.1.8` | 是 | TrueType（`glyf`/`loca`/`cmap`）字体解析与抗锯齿字形光栅化 |
+| `lin-community/text` | `>=0.1.4` | 是 | Unicode/CJK 文本布局、换行对齐与 Skyline `GlyphAtlas` 缓存 |
 
 ## 安装
 
-需要 Lin `>= 0.21.0`。
+需要 Lin `>= 0.22.0-rc.1`。
 
 ```toml
 [dependencies]
-"lin-community/gui" = "0.2.3"
+"lin-community/gui" = "0.3.0"
 ```
 
 ```bash
