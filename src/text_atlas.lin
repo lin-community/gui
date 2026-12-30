@@ -368,6 +368,18 @@ def TextSystem {
 		TextStateAtlasPixelsCopy(self.state)
 	}
 
+	/// Returns a concurrency-safe copy of the single-channel R8 glyph atlas coverage buffer
+	/// for physical-size atlas slot `atlasIdx` (empty list when out of range).
+	pub fun AtlasPixelsCopyByIndex(self, atlasIdx: I64) -> List[U8] {
+		TextStateAtlasPixelsCopyByIndex(self.state, atlasIdx)
+	}
+
+	/// Returns `(widthPx, heightPx)` for physical-size glyph atlas slot `atlasIdx`
+	/// (`(0, 0)` when out of range).
+	pub fun AtlasDimensionsByIndex(self, atlasIdx: I64) -> struct(I64, I64) {
+		TextStateAtlasDimensionsByIndex(self.state, atlasIdx)
+	}
+
 	/// Measures UTF-8 text (ASCII + CJK) width and height in logical pixels.
 	pub fun MeasureTextPx(self, content: String, style: TextRunStyle) -> Vec2 {
 		if content.Len() == 0 {

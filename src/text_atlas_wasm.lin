@@ -108,6 +108,20 @@ fun TextStateAtlasPixelsCopy(st: ^TextSystemState) -> List[U8] {
 	out
 }
 
+fun TextStateAtlasPixelsCopyByIndex(st: ^TextSystemState, atlasIdx: I64) -> List[U8] {
+	if atlasIdx != 0 {
+		return []
+	}
+	TextStateAtlasPixelsCopy(st)
+}
+
+fun TextStateAtlasDimensionsByIndex(st: ^TextSystemState, atlasIdx: I64) -> struct(I64, I64) {
+	if atlasIdx != 0 {
+		return .(0, 0)
+	}
+	.(st.atlasWidth, st.atlasHeight)
+}
+
 fun TextStateSetRasterScale(st: ^TextSystemState, scale: F64) {
 	st.rasterScale = NormalizeRasterScale(scale)
 }

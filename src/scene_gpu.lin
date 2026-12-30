@@ -321,6 +321,11 @@ def SceneGpuEncoder {
 				}
 				.MonoSprite(m) => {
 					let off = sprites.Len()
+					let atlasTexId = if m.atlasIndex > 0 {
+						m.atlasIndex as U64
+					} else {
+						0u64
+					}
 					sprites.Push(GpuSpriteInstance{
 						x: m.bounds.x as F32
 						y: m.bounds.y as F32
@@ -335,7 +340,7 @@ def SceneGpuEncoder {
 						uvW: m.uv.width as F32
 						uvH: m.uv.height as F32
 						color: m.color.ToU32()
-						textureId: 0u64
+						textureId: atlasTexId
 						isPolychrome: false
 						radiusTopLeft: 0.0 as F32
 						radiusTopRight: 0.0 as F32
@@ -343,7 +348,7 @@ def SceneGpuEncoder {
 						radiusBottomLeft: 0.0 as F32
 						order: m.order
 					})
-					AppendGpuBatch(var batches, .MonoSprites, m.clipBounds, m.layer, 0u64, off)
+					AppendGpuBatch(var batches, .MonoSprites, m.clipBounds, m.layer, atlasTexId, off)
 					total += 1
 				}
 				.PolySprite(s) => {
@@ -419,4 +424,140 @@ def SceneGpuEncoder {
 			droppedPrimitives: dropped
 		}
 	}
+}
+
+/// Byte size of the WGSL `Uniforms` struct (`viewport: vec2<f32>`, `_pad: vec2<f32>`).
+pub const GPU_VIEWPORT_UNIFORM_BYTES: I64 = 16
+
+/// Byte stride of one packed `QuadInstance` vertex record for `QUAD_SHADOW_WGSL`.
+pub const GPU_QUAD_INSTANCE_STRIDE: I64 = 92
+
+/// Byte stride of one packed `SpriteInstance` vertex record for `SPRITE_ATLAS_WGSL`.
+pub const GPU_SPRITE_INSTANCE_STRIDE: I64 = 40
+
+@Inline
+fun PushU32LE(dst: List[U8], v: U32) {
+	dst.Push((v & 0xFFu32) as U8)
+	dst.Push(((v >> 8u32) & 0xFFu32) as U8)
+	dst.Push(((v >> 16u32) & 0xFFu32) as U8)
+	dst.Push(((v >> 24u32) & 0xFFu32) as U8)
+}
+
+@Inline
+fun PushF32LE(dst: List[U8], v: F32) {
+	PushU32LE(dst, v.ToBits())
+}
+
+/// Packs `(width, height, 0.0, 0.0)` as 16 little-endian bytes matching WGSL `Uniforms`.
+pub fun PackViewportUniformBytes(width: F32, height: F32) -> List[U8] {
+	let out = List[U8].WithCapacity(GPU_VIEWPORT_UNIFORM_BYTES)
+	PushF32LE(out, width)
+	PushF32LE(out, height)
+	PushF32LE(out, 0.0 as F32)
+	PushF32LE(out, 0.0 as F32)
+	out
+}
+
+/// Packs `GpuQuadInstance` records as tightly-packed 92-byte little-endian `QuadInstance`
+/// vertex payloads matching `QUAD_SHADOW_WGSL` `@location(0..7)`.
+pub fun PackQuadInstancesBytes(quads: List[GpuQuadInstance]) -> List[U8] {
+	let n = quads.Len()
+	let out = List[U8].WithCapacity(n * GPU_QUAD_INSTANCE_STRIDE)
+	var i = 0
+	for i < n {
+		let q = quads[i]
+		PushF32LE(out, q.x)
+		PushF32LE(out, q.y)
+		PushF32LE(out, q.width)
+		PushF32LE(out, q.height)
+		PushF32LE(out, q.clipX)
+		PushF32LE(out, q.clipY)
+		PushF32LE(out, q.clipW)
+		PushF32LE(out, q.clipH)
+		PushF32LE(out, q.radiusTopLeft)
+		PushF32LE(out, q.radiusTopRight)
+		PushF32LE(out, q.radiusBottomRight)
+		PushF32LE(out, q.radiusBottomLeft)
+		PushF32LE(out, q.borderTop)
+		PushF32LE(out, q.borderRight)
+		PushF32LE(out, q.borderBottom)
+		PushF32LE(out, q.borderLeft)
+		PushU32LE(out, q.bgColor)
+		PushU32LE(out, q.bgEndColor)
+		PushU32LE(out, q.borderColor)
+		PushF32LE(out, 0.0 as F32)
+		PushF32LE(out, 0.0 as F32)
+		let gradMix = if q.hasGradient {
+			0.5 as F32
+		} else {
+			0.0 as F32
+		}
+		PushF32LE(out, gradMix)
+		PushF32LE(out, q.gradientAngleDeg)
+		i += 1
+	}
+	out
+}
+
+/// Packs `GpuShadowInstance` records as tightly-packed 92-byte little-endian `QuadInstance`
+/// vertex payloads matching `QUAD_SHADOW_WGSL` (`params.x = 1.0`, `params.y = blurRadius`).
+pub fun PackShadowInstancesBytes(shadows: List[GpuShadowInstance]) -> List[U8] {
+	let n = shadows.Len()
+	let out = List[U8].WithCapacity(n * GPU_QUAD_INSTANCE_STRIDE)
+	var i = 0
+	for i < n {
+		let s = shadows[i]
+		let sx = s.x + s.offsetX - s.spread
+		let sy = s.y + s.offsetY - s.spread
+		let sw = s.width + s.spread * 2.0 as F32
+		let sh = s.height + s.spread * 2.0 as F32
+		PushF32LE(out, sx)
+		PushF32LE(out, sy)
+		PushF32LE(out, if sw > 0.0 as F32 { sw } else { 0.0 as F32 })
+		PushF32LE(out, if sh > 0.0 as F32 { sh } else { 0.0 as F32 })
+		PushF32LE(out, s.clipX)
+		PushF32LE(out, s.clipY)
+		PushF32LE(out, s.clipW)
+		PushF32LE(out, s.clipH)
+		PushF32LE(out, s.radiusTopLeft)
+		PushF32LE(out, s.radiusTopRight)
+		PushF32LE(out, s.radiusBottomRight)
+		PushF32LE(out, s.radiusBottomLeft)
+		PushF32LE(out, 0.0 as F32)
+		PushF32LE(out, 0.0 as F32)
+		PushF32LE(out, 0.0 as F32)
+		PushF32LE(out, 0.0 as F32)
+		PushU32LE(out, s.color)
+		PushU32LE(out, s.color)
+		PushU32LE(out, 0u32)
+		PushF32LE(out, 1.0 as F32)
+		PushF32LE(out, s.blurRadius)
+		PushF32LE(out, s.spread)
+		PushF32LE(out, 0.0 as F32)
+		i += 1
+	}
+	out
+}
+
+/// Packs `GpuSpriteInstance` records as tightly-packed 40-byte little-endian `SpriteInstance`
+/// vertex payloads matching `SPRITE_ATLAS_WGSL` `@location(0..3)`.
+pub fun PackSpriteInstancesBytes(sprites: List[GpuSpriteInstance]) -> List[U8] {
+	let n = sprites.Len()
+	let out = List[U8].WithCapacity(n * GPU_SPRITE_INSTANCE_STRIDE)
+	var i = 0
+	for i < n {
+		let s = sprites[i]
+		PushF32LE(out, s.x)
+		PushF32LE(out, s.y)
+		PushF32LE(out, s.width)
+		PushF32LE(out, s.height)
+		PushF32LE(out, s.uvX)
+		PushF32LE(out, s.uvY)
+		PushF32LE(out, s.uvW)
+		PushF32LE(out, s.uvH)
+		PushU32LE(out, s.color)
+		PushU32LE(out, if s.isPolychrome { 1u32 } else { 0u32 })
+		i += 1
+	}
+	out
 }

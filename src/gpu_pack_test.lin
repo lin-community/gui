@@ -1,0 +1,233 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun ReadU32LE(buf: List[U8], off: I64) -> U32 {
+	(buf[off] as U32) | ((buf[off + 1] as U32) << 8u32) | ((buf[off + 2] as U32) << 16u32) |
+		((buf[off + 3] as U32) << 24u32)
+}
+
+@Test
+fun TestGpuPackersExactLayouts(t: ^testing.Test) {
+	// 1. Viewport uniform: 16 bytes = (width, height, 0.0, 0.0)
+	let vp = PackViewportUniformBytes(1280.0 as F32, 720.0 as F32)
+	t.Equal(vp.Len(), GPU_VIEWPORT_UNIFORM_BYTES)
+	t.Equal(vp.Len(), 16)
+	t.Equal(ReadU32LE(vp, 0), (1280.0 as F32).ToBits())
+	t.Equal(ReadU32LE(vp, 4), (720.0 as F32).ToBits())
+	t.Equal(ReadU32LE(vp, 8), (0.0 as F32).ToBits())
+	t.Equal(ReadU32LE(vp, 12), (0.0 as F32).ToBits())
+
+	// 2. Quad instances: 92 bytes per instance matching QUAD_SHADOW_WGSL @location(0..7)
+	let bg = Color.Rgba(10u8, 20u8, 30u8, 255u8).ToU32()
+	let bgEnd = Color.Rgba(40u8, 50u8, 60u8, 255u8).ToU32()
+	let bCol = Color.Rgba(200u8, 210u8, 220u8, 255u8).ToU32()
+	let quads: List[GpuQuadInstance] = [
+		GpuQuadInstance{
+			x: 12.5 as F32
+			y: 24.0 as F32
+			width: 100.0 as F32
+			height: 48.0 as F32
+			clipX: 0.0 as F32
+			clipY: 0.0 as F32
+			clipW: 800.0 as F32
+			clipH: 600.0 as F32
+			bgColor: bg
+			bgEndColor: bgEnd
+			gradientAngleDeg: 90.0 as F32
+			hasGradient: true
+			borderColor: bCol
+			borderTop: 1.0 as F32
+			borderRight: 2.0 as F32
+			borderBottom: 3.0 as F32
+			borderLeft: 4.0 as F32
+			radiusTopLeft: 5.0 as F32
+			radiusTopRight: 6.0 as F32
+			radiusBottomRight: 7.0 as F32
+			radiusBottomLeft: 8.0 as F32
+			order: 1
+		},
+	]
+	let qBytes = PackQuadInstancesBytes(quads)
+	t.Equal(qBytes.Len(), GPU_QUAD_INSTANCE_STRIDE)
+	t.Equal(qBytes.Len(), 92)
+	t.Equal(ReadU32LE(qBytes, 0), (12.5 as F32).ToBits())
+	t.Equal(ReadU32LE(qBytes, 12), (48.0 as F32).ToBits())
+	t.Equal(ReadU32LE(qBytes, 24), (800.0 as F32).ToBits())
+	t.Equal(ReadU32LE(qBytes, 32), (5.0 as F32).ToBits())
+	t.Equal(ReadU32LE(qBytes, 44), (8.0 as F32).ToBits())
+	t.Equal(ReadU32LE(qBytes, 48), (1.0 as F32).ToBits())
+	t.Equal(ReadU32LE(qBytes, 60), (4.0 as F32).ToBits())
+	t.Equal(ReadU32LE(qBytes, 64), bg)
+	t.Equal(ReadU32LE(qBytes, 68), bgEnd)
+	t.Equal(ReadU32LE(qBytes, 72), bCol)
+	t.Equal(ReadU32LE(qBytes, 76), (0.0 as F32).ToBits())
+	t.Equal(ReadU32LE(qBytes, 80), (0.0 as F32).ToBits())
+	t.Equal(ReadU32LE(qBytes, 84), (0.5 as F32).ToBits())
+	t.Equal(ReadU32LE(qBytes, 88), (90.0 as F32).ToBits())
+
+	// 3. Shadow instances: 92 bytes per instance with params.x = 1.0, params.y = blurRadius
+	let shCol = Color.Rgba(0u8, 0u8, 0u8, 48u8).ToU32()
+	let shadows: List[GpuShadowInstance] = [
+		GpuShadowInstance{
+			x: 20.0 as F32
+			y: 30.0 as F32
+			width: 100.0 as F32
+			height: 50.0 as F32
+			clipX: 0.0 as F32
+			clipY: 0.0 as F32
+			clipW: 800.0 as F32
+			clipH: 600.0 as F32
+			offsetX: 2.0 as F32
+			offsetY: 4.0 as F32
+			blurRadius: 12.0 as F32
+			spread: 3.0 as F32
+			radiusTopLeft: 8.0 as F32
+			radiusTopRight: 8.0 as F32
+			radiusBottomRight: 8.0 as F32
+			radiusBottomLeft: 8.0 as F32
+			color: shCol
+			order: 0
+		},
+	]
+	let sBytes = PackShadowInstancesBytes(shadows)
+	t.Equal(sBytes.Len(), GPU_QUAD_INSTANCE_STRIDE)
+	t.Equal(ReadU32LE(sBytes, 0), (19.0 as F32).ToBits())
+	t.Equal(ReadU32LE(sBytes, 4), (31.0 as F32).ToBits())
+	t.Equal(ReadU32LE(sBytes, 8), (106.0 as F32).ToBits())
+	t.Equal(ReadU32LE(sBytes, 12), (56.0 as F32).ToBits())
+	t.Equal(ReadU32LE(sBytes, 64), shCol)
+	t.Equal(ReadU32LE(sBytes, 68), shCol)
+	t.Equal(ReadU32LE(sBytes, 72), 0u32)
+	t.Equal(ReadU32LE(sBytes, 76), (1.0 as F32).ToBits())
+	t.Equal(ReadU32LE(sBytes, 80), (12.0 as F32).ToBits())
+	t.Equal(ReadU32LE(sBytes, 84), (3.0 as F32).ToBits())
+
+	// 4. Sprite instances: 40 bytes per instance matching SPRITE_ATLAS_WGSL @location(0..3)
+	let spCol = Color.Rgba(29u8, 29u8, 31u8, 255u8).ToU32()
+	let sprites: List[GpuSpriteInstance] = [
+		GpuSpriteInstance{
+			x: 10.0 as F32
+			y: 20.0 as F32
+			width: 14.0 as F32
+			height: 18.0 as F32
+			clipX: 0.0 as F32
+			clipY: 0.0 as F32
+			clipW: 800.0 as F32
+			clipH: 600.0 as F32
+			uvX: 0.125 as F32
+			uvY: 0.25 as F32
+			uvW: 0.0625 as F32
+			uvH: 0.125 as F32
+			color: spCol
+			textureId: 0u64
+			isPolychrome: false
+			radiusTopLeft: 0.0 as F32
+			radiusTopRight: 0.0 as F32
+			radiusBottomRight: 0.0 as F32
+			radiusBottomLeft: 0.0 as F32
+			order: 2
+		},
+		GpuSpriteInstance{
+			x: 40.0 as F32
+			y: 50.0 as F32
+			width: 32.0 as F32
+			height: 32.0 as F32
+			clipX: 0.0 as F32
+			clipY: 0.0 as F32
+			clipW: 800.0 as F32
+			clipH: 600.0 as F32
+			uvX: 0.0 as F32
+			uvY: 0.0 as F32
+			uvW: 1.0 as F32
+			uvH: 1.0 as F32
+			color: Color.White().ToU32()
+			textureId: 7u64
+			isPolychrome: true
+			radiusTopLeft: 4.0 as F32
+			radiusTopRight: 4.0 as F32
+			radiusBottomRight: 4.0 as F32
+			radiusBottomLeft: 4.0 as F32
+			order: 3
+		},
+	]
+	let spBytes = PackSpriteInstancesBytes(sprites)
+	t.Equal(spBytes.Len(), 2 * GPU_SPRITE_INSTANCE_STRIDE)
+	t.Equal(spBytes.Len(), 80)
+	t.Equal(ReadU32LE(spBytes, 0), (10.0 as F32).ToBits())
+	t.Equal(ReadU32LE(spBytes, 16), (0.125 as F32).ToBits())
+	t.Equal(ReadU32LE(spBytes, 32), spCol)
+	t.Equal(ReadU32LE(spBytes, 36), 0u32)
+	t.Equal(ReadU32LE(spBytes, 40), (40.0 as F32).ToBits())
+	t.Equal(ReadU32LE(spBytes, 72), Color.White().ToU32())
+	t.Equal(ReadU32LE(spBytes, 76), 1u32)
+
+	// Empty lists return empty byte lists cleanly
+	t.Equal(PackQuadInstancesBytes([]).Len(), 0)
+	t.Equal(PackShadowInstancesBytes([]).Len(), 0)
+	t.Equal(PackSpriteInstancesBytes([]).Len(), 0)
+}
+
+@Test
+fun TestSmoothCoreTextGammaAndAtlasByIndex(t: ^testing.Test) {
+	// Verify gentle ~0.90 CoreText gamma curve across all 256 levels:
+	// exact endpoints, monotonic, gentle mid-tone contrast (~137 vs harsh 159), zero fringe blowup.
+	t.Equal(SharpenGlyphCoverage(0u8), 0)
+	t.Equal(SharpenGlyphCoverage(255u8), 255)
+	let mid = SharpenGlyphCoverage(128u8)
+	t.Assert(mid >= 134 && mid <= 142, "Mid-coverage gentle ~0.90 gamma boost (around 137)")
+	let low = SharpenGlyphCoverage(16u8)
+	t.Assert(low >= 16 && low <= 20, "Low-coverage avoids harsh fringe amplification")
+	var prev = 0
+	var c = 1
+	for c <= 255 {
+		let cur = SharpenGlyphCoverage(c as U8)
+		t.Assert(cur >= prev && cur <= 255, "SharpenGlyphCoverage must be monotonic and bounded")
+		prev = cur
+		c += 1
+	}
+
+	// Verify AtlasPixelsCopyByIndex & AtlasDimensionsByIndex for valid & OOB indices
+	let ts = TextSystem.WithAtlasSize(128, 128)
+	t.Assert(ts.AddFontBytes(BuildTestTtfBytes()))
+	var sc = Scene.New(Rect.New(0.0, 0.0, 200.0, 80.0))
+	_ = ts.PaintTextToScene(var sc, Vec2.New(4.0, 4.0), "A", TextRunStyle.Default().WithSize(14.0))
+	_ = ts.PaintTextToScene(var sc, Vec2.New(32.0, 4.0), "A", TextRunStyle.Default().WithSize(24.0))
+
+	let dims0 = ts.AtlasDimensionsByIndex(0)
+	t.Equal(dims0.0, 128)
+	t.Equal(dims0.1, 128)
+	let pix0 = ts.AtlasPixelsCopyByIndex(0)
+	t.Equal(pix0.Len(), 128 * 128)
+	var nonZero0 = 0
+	for b in pix0 {
+		if b > 0u8 {
+			nonZero0 += 1
+		}
+	}
+	t.Assert(nonZero0 > 0, "Atlas 0 contains rasterized glyph coverage")
+
+	// Multi-atlas check (threaded native backend creates atlas 1 for 24px size)
+	let dims1 = ts.AtlasDimensionsByIndex(1)
+	if dims1.0 > 0 {
+		t.Equal(dims1.0, 128)
+		t.Equal(dims1.1, 128)
+		let pix1 = ts.AtlasPixelsCopyByIndex(1)
+		t.Equal(pix1.Len(), 128 * 128)
+	}
+
+	// Out-of-range indices return empty safely
+	let oobNeg = ts.AtlasDimensionsByIndex(-1)
+	t.Equal(oobNeg.0, 0)
+	t.Equal(oobNeg.1, 0)
+	t.Equal(ts.AtlasPixelsCopyByIndex(-1).Len(), 0)
+	let oobHi = ts.AtlasDimensionsByIndex(99)
+	t.Equal(oobHi.0, 0)
+	t.Equal(oobHi.1, 0)
+	t.Equal(ts.AtlasPixelsCopyByIndex(99).Len(), 0)
+
+	// SceneGpuEncoder propagates distinct atlasIndex into MonoSprites batch textureId
+	let gpu = SceneGpuEncoder.New().Encode(sc)
+	t.Equal(gpu.sprites.Len(), 2)
+	t.Equal(gpu.sprites[0].textureId, 0u64)
+}

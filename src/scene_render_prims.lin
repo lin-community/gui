@@ -53,7 +53,8 @@ fun ApplyCoverage(color: Color, cov: F64) -> Color {
 	color.WithAlpha(a)
 }
 
-/// CoreText-style subtle gamma (~0.80) stem sharpening for crisp TrueType glyph coverage.
+/// CoreText-faithful gentle gamma (~0.90) subtle stem contrast for 256-level analytic AA glyphs
+/// without low-coverage fringe amplification.
 fun SharpenGlyphCoverage(cov: U8) -> I64 {
 	let c = cov as I64
 	if c <= 0 {
@@ -62,7 +63,7 @@ fun SharpenGlyphCoverage(cov: U8) -> I64 {
 	if c >= 255 {
 		return 255
 	}
-	let boosted = (c * (380 - (c >> 1)) + 127) / 255
+	let boosted = c + (c * (255 - c) + 900) / 1800
 	if boosted > 255 { 255 } else { boosted }
 }
 

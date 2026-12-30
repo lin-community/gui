@@ -189,6 +189,21 @@ fun TextStateAtlasPixelsCopy(st: ^TextSystemState) -> List[U8] {
 	}
 }
 
+fun TextStateAtlasPixelsCopyByIndex(st: ^TextSystemState, atlasIdx: I64) -> List[U8] {
+	if atlasIdx < 0 || atlasIdx >= st.atlases.Len() {
+		return []
+	}
+	st.atlases[atlasIdx].atlas.PixelsCopy()
+}
+
+fun TextStateAtlasDimensionsByIndex(st: ^TextSystemState, atlasIdx: I64) -> struct(I64, I64) {
+	if atlasIdx < 0 || atlasIdx >= st.atlases.Len() {
+		return .(0, 0)
+	}
+	let a = st.atlases[atlasIdx].atlas
+	.(a.WidthPx(), a.HeightPx())
+}
+
 fun TextStateAtlasView(st: ^TextSystemState, atlasIndex: I64) -> AtlasView {
 	if st.atlases.Len() == 0 {
 		return EmptyAtlasView()
