@@ -309,6 +309,11 @@ def SoftwareSurface {
 		Color.FromU32(self.GetPixelU32(x, y))
 	}
 
+	/// Returns a zero-copy read-only view of the RGBA8888 pixel buffer (`width * height`, row-major).
+	pub fun PixelsSlice(self) -> Slice[U32] {
+		self.pixels.AsSlice()
+	}
+
 	/// Alpha-blends a single pixel at `(x, y)` respecting the active scissor clip.
 	pub fun SetPixel(var self, x: I64, y: I64, color: Color) {
 		if color.a == 0u8 {
@@ -328,6 +333,38 @@ def SoftwareSurface {
 		} else {
 			let dst = self.pixels[idx]
 			self.pixels[idx] = draw2d.AlphaBlendRgba(dst, color.ToU32())
+		}
+	}
+
+	fun BlendPackedUnchecked(var self, x: I64, y: I64, packed: U32, alpha: I64) {
+		let idx = y * self.width + x
+		if alpha >= 255 {
+			self.pixels[idx] = packed
+		} else {
+			self.pixels[idx] = draw2d.AlphaBlendRgba(self.pixels[idx], packed)
+		}
+	}
+
+	fun FillIntRectUnchecked(var self, x0: I64, y0: I64, x1: I64, y1: I64, color: Color) {
+		if x1 <= x0 || y1 <= y0 || color.a == 0u8 || self.width <= 0 || self.height <= 0 {
+			return
+		}
+		let px = self.pixels
+		let w = self.width
+		let h = self.height
+		if px.Len() < w * h {
+			return
+		}
+		let packed = color.ToU32()
+		fixed (px) {
+			// SAFETY: `px` is pinned by `fixed`, holds at least `w * h` elements, and caller
+			// already clipped `[x0, x1) x [y0, y1)` within `[0, w] x [0, h]`.
+			var surf = unsafe { draw2d.SurfaceRgba.FromRaw(px.AsPtr(), px.Len(), w, h) }
+			if color.a == 255u8 {
+				surf.FillRect(x0, y0, x1 - x0, y1 - y0, packed)
+			} else {
+				surf.BlendRect(x0, y0, x1 - x0, y1 - y0, packed)
+			}
 		}
 	}
 

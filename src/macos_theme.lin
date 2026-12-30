@@ -241,6 +241,47 @@ def DesignTheme {
 		}
 	}
 
+	/// macOS Sequoia Refined Light theme (`#ECEEF2` sidebar, `#F5F6F8` window, `#FFFFFF` canvas,
+	/// `#48484A` secondary text, `#0071E3` Apple Sequoia blue accent).
+	pub fun MacOsSequoiaLight() -> DesignTheme {
+		var t = DesignTheme.MacOsLight()
+		t.windowBg = Color.Rgb(245u8, 246u8, 248u8)
+		t.sidebarBg = Color.Rgb(236u8, 238u8, 242u8)
+		t.canvasBg = Color.Rgb(255u8, 255u8, 255u8)
+		t.toolbarBg = Color.Rgb(247u8, 248u8, 250u8)
+		t.rowAlt = Color.Rgb(248u8, 249u8, 251u8)
+		t.controlBg = Color.Rgb(238u8, 240u8, 244u8)
+		t.controlHover = Color.Rgb(226u8, 229u8, 235u8)
+		t.controlActive = Color.Rgb(210u8, 214u8, 222u8)
+		t.inputBorder = Color.Rgba(0u8, 0u8, 0u8, 42u8)
+		t.hairline = Color.Rgba(0u8, 0u8, 0u8, 24u8)
+		t.borderStrong = Color.Rgba(0u8, 0u8, 0u8, 52u8)
+		t.textPrimary = Color.Rgb(29u8, 29u8, 31u8)
+		t.textSecondary = Color.Rgb(72u8, 72u8, 74u8)
+		t.textTertiary = Color.Rgb(110u8, 110u8, 115u8)
+		t.accent = Color.Rgb(0u8, 113u8, 227u8)
+		t.accentHover = Color.Rgb(0u8, 119u8, 237u8)
+		t.accentActive = Color.Rgb(0u8, 91u8, 181u8)
+		t.accentSubtle = Color.Rgba(0u8, 113u8, 227u8, 30u8)
+		t.borderFocused = t.accent
+		t.selectionFocused = t.accent
+		t
+	}
+
+	/// macOS Sequoia Refined Dark theme (`#1C1C1E` window, `#242427` sidebar, `#AEAEB2` secondary text).
+	pub fun MacOsSequoiaDark() -> DesignTheme {
+		var t = DesignTheme.MacOsDark()
+		t.windowBg = Color.Rgb(28u8, 28u8, 30u8)
+		t.sidebarBg = Color.Rgb(36u8, 36u8, 39u8)
+		t.canvasBg = Color.Rgb(30u8, 30u8, 32u8)
+		t.toolbarBg = Color.Rgb(38u8, 38u8, 41u8)
+		t.surfaceElevated = Color.Rgb(44u8, 44u8, 48u8)
+		t.popoverBg = Color.Rgb(44u8, 44u8, 48u8)
+		t.textSecondary = Color.Rgb(174u8, 174u8, 178u8)
+		t.textTertiary = Color.Rgb(134u8, 134u8, 139u8)
+		t
+	}
+
 	/// Acorn Forest emerald preset built on the macOS Native Crisp scale.
 	pub fun AcornForest(dark: Bool) -> DesignTheme {
 		let base = if dark {

@@ -88,3 +88,120 @@ fun BenchGpuiSceneGpuEncode(b: ^testing.Bench) {
 		b.Keep(data.quads.Len() + data.batches.Len())
 	}
 }
+
+@Bench
+fun BenchGpuiRetina2xSceneRender(b: ^testing.Bench) {
+	let theme = DesignTheme.MacOsSequoiaLight()
+	let logW = 1120.0
+	let logH = 740.0
+	let physW = 2240
+	let physH = 1480
+	let vp = Rect.New(0.0, 0.0, logW, logH)
+	let ts = TextSystem.WithAtlasSize(512, 512)
+	ts.SetRasterScale(2.0)
+	_ = ts.AddFontBytes(BuildTestTtfBytes())
+
+	var scene = Scene.New(vp)
+	// Window background + Sidebar + Titlebar
+	scene.PaintQuad(vp, theme.windowBg, Corners.Zero(), Color.Transparent(), Edges.Zero())
+	scene.PaintQuad(
+		Rect.New(0.0, 0.0, 220.0, logH),
+		theme.sidebarBg,
+		Corners.Zero(),
+		theme.hairline,
+		Edges.New(0.0, 1.0, 0.0, 0.0),
+	)
+	scene.PaintQuad(
+		Rect.New(220.0, 0.0, logW - 220.0, 44.0),
+		theme.toolbarBg,
+		Corners.Zero(),
+		theme.hairline,
+		Edges.New(0.0, 0.0, 1.0, 0.0),
+	)
+	// Traffic lights
+	scene.PaintQuad(
+		Rect.New(16.0, 16.0, 12.0, 12.0),
+		Color.Rgb(255u8, 95u8, 87u8),
+		Corners.All(6.0),
+		Color.Transparent(),
+		Edges.Zero(),
+	)
+	scene.PaintQuad(
+		Rect.New(36.0, 16.0, 12.0, 12.0),
+		Color.Rgb(254u8, 188u8, 46u8),
+		Corners.All(6.0),
+		Color.Transparent(),
+		Edges.Zero(),
+	)
+	scene.PaintQuad(
+		Rect.New(56.0, 16.0, 12.0, 12.0),
+		Color.Rgb(40u8, 200u8, 64u8),
+		Corners.All(6.0),
+		Color.Transparent(),
+		Edges.Zero(),
+	)
+
+	// Sidebar navigation pills + labels
+	var nav = 0
+	for nav < 6 {
+		let ry = 56.0 + nav as F64 * 34.0
+		let bg = if nav == 0 {
+			theme.selectionFocused
+		} else {
+			Color.Transparent()
+		}
+		if bg.a > 0u8 {
+			scene.PaintQuad(Rect.New(12.0, ry, 196.0, 28.0), bg, Corners.All(6.0), Color.Transparent(), Edges.Zero())
+		}
+		let tc = if nav == 0 {
+			theme.selectionFocusedText
+		} else {
+			theme.textPrimary
+		}
+		_ = ts.PaintTextToScene(
+			var scene,
+			Vec2.New(24.0, ry + 6.0),
+			"AAA AAA",
+			TextRunStyle.Default().WithSize(13.0).WithColor(tc),
+		)
+		nav += 1
+	}
+
+	// Main elevated card with drop shadow + rounded corners + hairline border
+	let cardRect = Rect.New(240.0, 64.0, 860.0, 656.0)
+	scene.PaintShadow(cardRect, Corners.All(12.0), theme.shadowMd)
+	scene.PaintQuad(cardRect, theme.canvasBg, Corners.All(12.0), theme.hairline, Edges.All(1.0))
+
+	// 18 virtualized table rows with zebra striping + selected row + 2x Retina TrueType text
+	var row = 0
+	for row < 18 {
+		let ry = 108.0 + row as F64 * 32.0
+		let rbg = if row == 2 {
+			theme.selectionFocused
+		} else if row % 2 == 1 {
+			theme.rowAlt
+		} else {
+			theme.canvasBg
+		}
+		scene.PaintQuad(Rect.New(252.0, ry, 836.0, 28.0), rbg, Corners.All(6.0), Color.Transparent(), Edges.Zero())
+		let rtc = if row == 2 {
+			theme.selectionFocusedText
+		} else {
+			theme.textPrimary
+		}
+		_ = ts.PaintTextToScene(
+			var scene,
+			Vec2.New(264.0, ry + 6.0),
+			"AAAA AAAA AAAA",
+			TextRunStyle.Default().WithSize(13.0).WithColor(rtc),
+		)
+		row += 1
+	}
+
+	let renderer = SceneSoftwareRenderer.New()
+	let surfBox = box SoftwareSurface.NewWithOptions(physW, physH, theme.windowBg, RenderOptions.WithDpiScale(2.0))
+	b.Iter { =>
+		renderer.RenderScene(scene, .Some(ts), var *surfBox)
+		b.Keep(surfBox.PixelsSlice().Len())
+	}
+}

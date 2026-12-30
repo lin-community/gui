@@ -1,5 +1,6 @@
-//! Analytical SDF math helpers and `SceneSoftwareRenderer` rasterizers for underlines,
-//! monochrome glyph sprites, polychrome RGBA sprites, and anti-aliased vector paths.
+//! Analytical SDF math helpers and `SceneSoftwareRenderer` rasterizers for shadows,
+//! underlines, crisp CoreText-sharpened 1:1 monochrome glyph sprites, polychrome RGBA sprites,
+//! and anti-aliased vector paths.
 
 import core.math
 
@@ -52,6 +53,19 @@ fun ApplyCoverage(color: Color, cov: F64) -> Color {
 	color.WithAlpha(a)
 }
 
+/// CoreText-style subtle gamma (~0.80) stem sharpening for crisp TrueType glyph coverage.
+fun SharpenGlyphCoverage(cov: U8) -> I64 {
+	let c = cov as I64
+	if c <= 0 {
+		return 0
+	}
+	if c >= 255 {
+		return 255
+	}
+	let boosted = (c * (380 - (c >> 1)) + 127) / 255
+	if boosted > 255 { 255 } else { boosted }
+}
+
 fun DistPointToSegment(px: F64, py: F64, ax: F64, ay: F64, bx: F64, by: F64) -> F64 {
 	let vx = bx - ax
 	let vy = by - ay
@@ -77,9 +91,12 @@ def SceneSoftwareRenderer {
 		let thick = MaxF64(1.0, u.thickness * scale)
 		if !u.wavy {
 			let bar = Rect.New(r.x, r.y + (r.height - thick) * 0.5, r.width, thick)
-			surface.PushClip(IntClipToRect(clip))
-			surface.FillRect(bar, u.color)
-			surface.PopClip()
+			let bc = RectToIntClip(bar, surface.Width(), surface.Height())
+			let fx0 = MaxI64(bc.x0, clip.x0)
+			let fy0 = MaxI64(bc.y0, clip.y0)
+			let fx1 = MinI64(bc.x1, clip.x1)
+			let fy1 = MinI64(bc.y1, clip.y1)
+			surface.FillIntRectUnchecked(fx0, fy0, fx1, fy1, u.color)
 			return
 		}
 		let amp = MaxF64(1.2, thick * 1.1)
@@ -119,7 +136,7 @@ def SceneSoftwareRenderer {
 		m: SceneMonochromeSprite,
 		scale: F64,
 		clip: IntClip,
-		atlasPixels: List[U8],
+		atlasPixels: Slice[U8],
 		atlasW: I64,
 		atlasH: I64,
 		var surface: SoftwareSurface,
@@ -130,6 +147,43 @@ def SceneSoftwareRenderer {
 			ScaleRect(m.bounds, scale)
 		}
 		if !m.atlasBounds.IsEmpty() && atlasPixels.Len() > 0 && atlasW > 0 && atlasH > 0 {
+			let baseA = m.color.a as I64
+			let rgbMask = m.color.ToU32() & 0xFFFFFF00u32
+			// Fast 1:1 pixel-for-pixel integer blit when physical glyph size matches atlas slot (ZERO upscaling!).
+			if AbsF64(r.width - m.atlasBounds.width) < 0.05 && AbsF64(r.height - m.atlasBounds.height) < 0.05 {
+				let dstX0 = RoundToI64(r.x)
+				let dstY0 = RoundToI64(r.y)
+				let srcX0 = RoundToI64(m.atlasBounds.x)
+				let srcY0 = RoundToI64(m.atlasBounds.y)
+				let gw = RoundToI64(m.atlasBounds.width)
+				let gh = RoundToI64(m.atlasBounds.height)
+				let xStart = MaxI64(dstX0, MaxI64(clip.x0, dstX0 - srcX0))
+				let yStart = MaxI64(dstY0, MaxI64(clip.y0, dstY0 - srcY0))
+				let xEnd = MinI64(dstX0 + gw, MinI64(clip.x1, dstX0 + (atlasW - srcX0)))
+				let yEnd = MinI64(dstY0 + gh, MinI64(clip.y1, dstY0 + (atlasH - srcY0)))
+				var y = yStart
+				for y < yEnd {
+					let srcRow = (srcY0 + (y - dstY0)) * atlasW + (srcX0 - dstX0)
+					var x = xStart
+					for x < xEnd {
+						let covByte = atlasPixels[srcRow + x]
+						if covByte > 0u8 {
+							let sharp = SharpenGlyphCoverage(covByte)
+							let a = if baseA == 255 {
+								sharp
+							} else {
+								(baseA * sharp + 127) / 255
+							}
+							if a > 0 {
+								surface.BlendPackedUnchecked(x, y, rgbMask | (a as U32), a)
+							}
+						}
+						x += 1
+					}
+					y += 1
+				}
+				return
+			}
 			let bx = RectToIntClip(r, surface.Width(), surface.Height())
 			let x0 = MaxI64(bx.x0, clip.x0)
 			let y0 = MaxI64(bx.y0, clip.y0)
@@ -148,9 +202,14 @@ def SceneSoftwareRenderer {
 					let ax = ClampI64(FloorToI64(m.atlasBounds.x + u * m.atlasBounds.width), 0, atlasW - 1)
 					let covByte = atlasPixels[rowOff + ax]
 					if covByte > 0u8 {
-						let c = ApplyCoverage(m.color, covByte as F64 / 255.0)
-						if c.a > 0u8 {
-							surface.BlendPixelUnchecked(x, y, c)
+						let sharp = SharpenGlyphCoverage(covByte)
+						let a = if baseA == 255 {
+							sharp
+						} else {
+							(baseA * sharp + 127) / 255
+						}
+						if a > 0 {
+							surface.BlendPackedUnchecked(x, y, rgbMask | (a as U32), a)
 						}
 					}
 					x += 1

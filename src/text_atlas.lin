@@ -2,7 +2,31 @@
 //! `lin-community/text` (threaded targets) with single-threaded pure-Lin TrueType atlas
 //! on `wasm32-wasi` and graceful zero-asset 5x7 fallback across all targets.
 
+import core.math
 import font
+
+struct AtlasView {
+	pixels: Slice[U8]
+	width: I64
+	height: I64
+}
+
+fun EmptyAtlasView() -> AtlasView {
+	let empty: List[U8] = []
+	AtlasView{ pixels: empty.AsSlice(); width: 0; height: 0 }
+}
+
+fun NormalizeRasterScale(scale: F64) -> F64 {
+	if !math.IsFinite(scale) || !(scale > 0.0) {
+		1.0
+	} else {
+		ClampF64(scale, 0.5, 4.0)
+	}
+}
+
+fun QuantizePhysEmPx(fontPx: F64, rasterScale: F64) -> I64 {
+	ClampI64(RoundToI64(MaxF64(1.0, fontPx) * rasterScale), 8, 96)
+}
 
 /// Horizontal text alignment within a layout box.
 pub enum TextSystemAlign {
@@ -316,6 +340,22 @@ def TextSystem {
 
 	pub fun AtlasGlyphCount(self) -> I64 {
 		TextStateAtlasGlyphCount(self.state)
+	}
+
+	/// Sets the physical pixel rasterization scale (e.g. `2.0` on Retina HiDPI displays).
+	/// Defaults to `1.0`. Non-positive or non-finite values default to `1.0`; clamped to `[0.5, 4.0]`.
+	pub fun SetRasterScale(self, scale: F64) {
+		TextStateSetRasterScale(self.state, scale)
+	}
+
+	/// Returns the active physical pixel rasterization scale (`1.0` default, `2.0` on Retina).
+	pub fun RasterScale(self) -> F64 {
+		TextStateRasterScale(self.state)
+	}
+
+	/// Internal zero-copy coverage slice view for `SceneSoftwareRenderer`.
+	fun AtlasViewAt(self, atlasIndex: I64) -> AtlasView {
+		TextStateAtlasView(self.state, atlasIndex)
 	}
 
 	/// Reads a single coverage byte `(0..=255)` from the glyph atlas, or `0` if empty/OOB.

@@ -54,6 +54,7 @@ pub struct SceneMonochromeSprite {
 	pub uv: Rect = Rect.Zero()
 	pub glyphId: U32 = 0u32
 	pub fontIndex: I64 = 0
+	pub atlasIndex: I64 = 0
 	pub fallbackChar: U8 = 0u8
 	pub fallbackScale: I64 = 1
 	pub order: I64 = 0

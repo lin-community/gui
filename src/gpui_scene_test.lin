@@ -393,3 +393,173 @@ fun TestTextSystemFallbackCjkAndRealTrueTypeAtlas(t: ^testing.Test) {
 	SceneSoftwareRenderer.New().RenderScene(sceneTtf, .Some(ts), var surf)
 	t.Assert(surf.CountNonBackgroundPixels(Color.White()) > 30, "TrueType glyph atlas blitted pixels onto surface")
 }
+
+@Test
+fun TestTextSystemRetina2xRasterScaleAndSharpening(t: ^testing.Test) {
+	// CoreText subtle gamma stem sharpening monotonicity & endpoints
+	t.Equal(SharpenGlyphCoverage(0u8), 0)
+	t.Equal(SharpenGlyphCoverage(255u8), 255)
+	t.Assert(SharpenGlyphCoverage(128u8) > 128 && SharpenGlyphCoverage(128u8) < 190, "Mid-coverage boosted")
+	t.Assert(SharpenGlyphCoverage(64u8) < SharpenGlyphCoverage(128u8), "Monotonic sharpening curve")
+
+	let ts1 = TextSystem.WithAtlasSize(512, 512)
+	t.Assert(ApproxEq(ts1.RasterScale(), 1.0, 0.001), "Default rasterScale is 1.0")
+	t.Assert(ts1.AddFontBytes(BuildTestTtfBytes()))
+	var sc1 = Scene.New(Rect.New(0.0, 0.0, 200.0, 80.0))
+	_ = ts1.PaintTextToScene(var sc1, Vec2.New(8.0, 8.0), "A", TextRunStyle.Default().WithSize(16.0))
+
+	let ts2 = TextSystem.WithAtlasSize(512, 512)
+	ts2.SetRasterScale(2.0)
+	t.Assert(ApproxEq(ts2.RasterScale(), 2.0, 0.001), "SetRasterScale(2.0) persists")
+	t.Assert(ts2.AddFontBytes(BuildTestTtfBytes()))
+	var sc2 = Scene.New(Rect.New(0.0, 0.0, 200.0, 80.0))
+	_ = ts2.PaintTextToScene(var sc2, Vec2.New(8.0, 8.0), "A", TextRunStyle.Default().WithSize(16.0))
+	_ = ts2.PaintTextToScene(var sc2, Vec2.New(40.0, 8.0), "A", TextRunStyle.Default().WithSize(24.0))
+
+	let p1 = sc1.OrderedPrimitives()
+	let p2 = sc2.OrderedPrimitives()
+	t.Equal(p1.Len(), 1)
+	t.Equal(p2.Len(), 2)
+	match p1[0] {
+		.MonoSprite(m1) => match p2[0] {
+			.MonoSprite(m2) => {
+				// 2x Retina physical atlas glyph must be ~2x wider and taller than 1x!
+				t.Assert(m2.atlasBounds.width >= m1.atlasBounds.width * 1.7, "2x atlas width ~2x of 1x")
+				t.Assert(m2.atlasBounds.height >= m1.atlasBounds.height * 1.7, "2x atlas height ~2x of 1x")
+				// Logical bounds remain at 1x logical scale.
+				t.Assert(ApproxEq(m2.bounds.width, m1.bounds.width, 1.5), "Logical width stays 1x")
+				t.Assert(ApproxEq(m2.bounds.height, m1.bounds.height, 1.5), "Logical height stays 1x")
+			}
+			_ => t.Fail("Expected MonoSprite in sc2")
+		}
+		_ => t.Fail("Expected MonoSprite in sc1")
+	}
+
+	// Render 2x Retina scene onto 2.0x SoftwareSurface (1:1 physical pixel blit)
+	var retinaSurf = SoftwareSurface.NewWithOptions(400, 160, Color.White(), RenderOptions.WithDpiScale(2.0))
+	SceneSoftwareRenderer.New().RenderScene(sc2, .Some(ts2), var retinaSurf)
+	t.Assert(retinaSurf.CountNonBackgroundPixels(Color.White()) > 100, "Retina 2x glyphs blitted 1:1")
+
+	// Exercise LRU cache eviction across >8 distinct physical sizes without crashing
+	var sz = 10
+	for sz <= 28 {
+		var tmp = Scene.New(Rect.New(0.0, 0.0, 200.0, 80.0))
+		_ = ts2.PaintTextToScene(var tmp, Vec2.New(4.0, 4.0), "A", TextRunStyle.Default().WithSize(sz as F64))
+		sz += 2
+	}
+	ts2.SetRasterScale(-1.0)
+	t.Assert(ApproxEq(ts2.RasterScale(), 1.0, 0.001), "Invalid scale resets to 1.0")
+}
+
+@Test
+fun TestPixelsSliceNineSliceQuadEquivalenceAndSequoiaTheme(t: ^testing.Test) {
+	// 1. Verify MacOsSequoiaLight & MacOsSequoiaDark tokens while MacOsLight stays intact
+	let seq = DesignTheme.MacOsSequoiaLight()
+	t.Assert(seq.sidebarBg == Color.Rgb(236u8, 238u8, 242u8), "Sequoia sidebarBg #ECEEF2")
+	t.Assert(seq.windowBg == Color.Rgb(245u8, 246u8, 248u8), "Sequoia windowBg #F5F6F8")
+	t.Assert(seq.canvasBg == Color.Rgb(255u8, 255u8, 255u8), "Sequoia canvasBg #FFFFFF")
+	t.Assert(seq.textPrimary == Color.Rgb(29u8, 29u8, 31u8), "Sequoia textPrimary #1D1D1F")
+	t.Assert(seq.textSecondary == Color.Rgb(72u8, 72u8, 74u8), "Sequoia textSecondary #48484A")
+	t.Assert(seq.accent == Color.Rgb(0u8, 113u8, 227u8), "Sequoia accent #0071E3")
+	t.Assert(seq.accentHover == Color.Rgb(0u8, 119u8, 237u8), "Sequoia accentHover #0077ED")
+	let seqDark = DesignTheme.MacOsSequoiaDark()
+	t.Assert(seqDark.mode == .Dark && seqDark.sidebarBg != seqDark.windowBg, "Sequoia dark separation")
+
+	// 2. Verify 9-Slice fast RasterQuad matches full per-pixel analytical SDF within <= 1 LSB
+	let bg = Color.Rgb(245u8, 246u8, 248u8)
+	let quads: List[SceneQuad] = [
+		SceneQuad{
+			bounds: Rect.New(10.0, 10.0, 96.0, 64.0)
+			background: Color.Rgb(255u8, 255u8, 255u8)
+			borderColor: Color.Rgba(0u8, 0u8, 0u8, 48u8)
+			borderWidths: Edges.New(1.0, 2.0, 1.0, 2.0)
+			cornerRadii: Corners.New(10.0, 6.0, 12.0, 8.0)
+		},
+		SceneQuad{
+			bounds: Rect.New(12.0, 82.0, 92.0, 22.0)
+			background: Color.Rgba(0u8, 113u8, 227u8, 190u8)
+			borderColor: Color.Rgb(0u8, 91u8, 181u8)
+			borderWidths: Edges.All(1.5)
+			cornerRadii: Corners.All(11.0)
+		},
+		SceneQuad{
+			bounds: Rect.New(20.0, 20.0, 76.0, 44.0)
+			background: Color.Transparent()
+			borderColor: Color.Rgb(0u8, 113u8, 227u8)
+			borderWidths: Edges.All(2.0)
+			cornerRadii: Corners.All(6.0)
+		},
+	]
+	var fastSurf = SoftwareSurface.NewFilled(120, 120, bg)
+	var refSurf = SoftwareSurface.NewFilled(120, 120, bg)
+	let renderer = SceneSoftwareRenderer.New()
+	let clip = IntClip{
+		x0: 0
+		y0: 0
+		x1: 120
+		y1: 120
+	}
+	var qi = 0
+	for qi < quads.Len() {
+		let q = quads[qi]
+		renderer.RasterQuad(q, 1.0, clip, var fastSurf)
+		let r = q.bounds
+		let radii = q.cornerRadii.Clamped(r.width, r.height)
+		let bw = q.borderWidths
+		let innerR = Rect.New(
+			r.x + bw.left,
+			r.y + bw.top,
+			MaxF64(0.0, r.width - bw.left - bw.right),
+			MaxF64(0.0, r.height - bw.top - bw.bottom),
+		)
+		let g = QuadGeom{
+			cx: r.x + r.width * 0.5
+			cy: r.y + r.height * 0.5
+			halfW: r.width * 0.5
+			halfH: r.height * 0.5
+			radii: radii
+			innerEmpty: innerR.IsEmpty()
+			innerCx: innerR.x + innerR.width * 0.5
+			innerCy: innerR.y + innerR.height * 0.5
+			innerHalfW: innerR.width * 0.5
+			innerHalfH: innerR.height * 0.5
+			innerRadii: Corners.New(
+				MaxF64(0.0, radii.topLeft - MaxF64(bw.top, bw.left)),
+				MaxF64(0.0, radii.topRight - MaxF64(bw.top, bw.right)),
+				MaxF64(0.0, radii.bottomRight - MaxF64(bw.bottom, bw.right)),
+				MaxF64(0.0, radii.bottomLeft - MaxF64(bw.bottom, bw.left)),
+			).Clamped(
+				innerR.width,
+				innerR.height,
+			)
+			hasBorder: bw.HasAny() && q.borderColor.a > 0u8
+			hasBg: q.background.a > 0u8
+			bgColor: q.background
+			borderColor: q.borderColor
+			antiAlias: true
+		}
+		let bx = RectToIntClip(r.Expand(1.0), 120, 120)
+		RasterQuadRegionSdf(g, bx.x0, bx.y0, bx.x1, bx.y1, var refSurf)
+		qi += 1
+	}
+
+	// 3. Verify zero-copy PixelsSlice() matches GetPixelU32() AND fastSurf matches refSurf within <= 1 LSB
+	let fastSlice = fastSurf.PixelsSlice()
+	t.Equal(fastSlice.Len(), 120 * 120)
+	var y = 0
+	for y < 120 {
+		var x = 0
+		for x < 120 {
+			let packed = fastSlice[y * 120 + x]
+			t.Equal(packed, fastSurf.GetPixelU32(x, y))
+			let fc = Color.FromU32(packed)
+			let rc = refSurf.GetPixel(x, y)
+			t.Assert(AbsI64(fc.r as I64 - rc.r as I64) <= 1, "9-slice R within 1 LSB")
+			t.Assert(AbsI64(fc.g as I64 - rc.g as I64) <= 1, "9-slice G within 1 LSB")
+			t.Assert(AbsI64(fc.b as I64 - rc.b as I64) <= 1, "9-slice B within 1 LSB")
+			t.Assert(AbsI64(fc.a as I64 - rc.a as I64) <= 1, "9-slice A within 1 LSB")
+			x += 1
+		}
+		y += 1
+	}
+}

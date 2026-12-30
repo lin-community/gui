@@ -24,6 +24,7 @@ struct TextSystemState {
 	penX: I64
 	penY: I64
 	rowH: I64
+	rasterScale: F64
 	generation: I64
 }
 
@@ -47,6 +48,7 @@ fun NewTextSystemState(widthPx: I64, heightPx: I64) -> ^TextSystemState {
 		penX: 0
 		penY: 0
 		rowH: 0
+		rasterScale: 1.0
 		generation: 0
 	}
 }
@@ -104,6 +106,23 @@ fun TextStateAtlasPixelsCopy(st: ^TextSystemState) -> List[U8] {
 		out.AppendSlice(st.pixels.AsSlice())
 	}
 	out
+}
+
+fun TextStateSetRasterScale(st: ^TextSystemState, scale: F64) {
+	st.rasterScale = NormalizeRasterScale(scale)
+}
+
+fun TextStateRasterScale(st: ^TextSystemState) -> F64 {
+	st.rasterScale
+}
+
+fun TextStateAtlasView(st: ^TextSystemState, atlasIndex: I64) -> AtlasView {
+	_ = atlasIndex
+	AtlasView{
+		pixels: st.pixels.AsSlice()
+		width: st.atlasWidth
+		height: st.atlasHeight
+	}
 }
 
 fun WasmGetOrInsertGlyph(st: ^TextSystemState, fontIdx: I64, gid: U32, emPx: F64) -> ?WasmGlyphEntry {
@@ -228,49 +247,55 @@ fun TextStatePaintToScene(
 	}
 	let f = st.fonts[0]
 	let cps = DecodeUtf8Codepoints(content)
+	let rs = st.rasterScale
+	let invScale = 1.0 / rs
 	let emPx = MaxF64(1.0, style.fontPx)
-	let scale = emPx / MaxF64(1.0, f.UnitsPerEm() as F64)
-	let ascPx = f.Ascent() as F64 * scale
-	let lineStep = emPx * MaxF64(0.5, style.lineHeightFactor)
+	let physEmPx = emPx * rs
+	let physScale = physEmPx / MaxF64(1.0, f.UnitsPerEm() as F64)
+	let ascPhys = f.Ascent() as F64 * physScale
+	let lineStepPhys = physEmPx * MaxF64(0.5, style.lineHeightFactor)
+	let wrapPhys = style.wrapWidthPx * rs
 	let aw = st.atlasWidth as F64
 	let ah = st.atlasHeight as F64
-	var penX = origin.x
-	var baseY = origin.y + ascPx
+	var penX = 0.0
+	var baseY = ascPhys
 	var lineIdx = 0
 	var maxW = 0.0
 	var i = 0
 	for i < cps.Len() {
 		let cp = cps[i]
 		if cp == 10u32 {
-			let lw = penX - origin.x
-			if lw > maxW {
-				maxW = lw
+			if penX > maxW {
+				maxW = penX
 			}
-			penX = origin.x
-			baseY += lineStep
+			penX = 0.0
+			baseY += lineStepPhys
 			lineIdx += 1
 			if style.maxLines > 0 && lineIdx >= style.maxLines {
 				break
 			}
 		} else if cp != 13u32 {
 			let gid = f.GlyphId(cp)
-			match WasmGetOrInsertGlyph(st, 0, gid, emPx) {
+			match WasmGetOrInsertGlyph(st, 0, gid, physEmPx) {
 				.Some(e) => {
-					if style.wrapWidthPx > 0.0 && penX > origin.x &&
-							penX - origin.x + e.advancePx as F64 > style.wrapWidthPx {
-						let lw = penX - origin.x
-						if lw > maxW {
-							maxW = lw
+					if wrapPhys > 0.0 && penX > 0.0 && penX + e.advancePx as F64 > wrapPhys {
+						if penX > maxW {
+							maxW = penX
 						}
-						penX = origin.x
-						baseY += lineStep
+						penX = 0.0
+						baseY += lineStepPhys
 						lineIdx += 1
 						if style.maxLines > 0 && lineIdx >= style.maxLines {
 							break
 						}
 					}
 					if e.w > 0 && e.h > 0 {
-						let dst = Rect.New(penX + e.left as F64, baseY - e.top as F64, e.w as F64, e.h as F64)
+						let dst = Rect.New(
+							origin.x + (penX + e.left as F64) * invScale,
+							origin.y + (baseY - e.top as F64) * invScale,
+							e.w as F64 * invScale,
+							e.h as F64 * invScale,
+						)
 						scene.InsertMonochromeSprite(SceneMonochromeSprite{
 							bounds: dst
 							color: style.color
@@ -278,18 +303,18 @@ fun TextStatePaintToScene(
 							uv: Rect.New(e.x as F64 / aw, e.y as F64 / ah, e.w as F64 / aw, e.h as F64 / ah)
 							glyphId: gid
 							fontIndex: 0
+							atlasIndex: 0
 						})
 					}
 					penX += e.advancePx as F64
 				}
-				.None => penX += emPx * 0.6
+				.None => penX += physEmPx * 0.6
 			}
 		}
 		i += 1
 	}
-	let lw = penX - origin.x
-	if lw > maxW {
-		maxW = lw
+	if penX > maxW {
+		maxW = penX
 	}
-	Vec2.New(maxW, (lineIdx + 1) as F64 * lineStep)
+	Vec2.New(maxW * invScale, (lineIdx + 1) as F64 * lineStepPhys * invScale)
 }

@@ -1,47 +1,103 @@
 //! Threaded-target `TextSystem` backend backed directly by `lin-community/text`
-//! (`text.GlyphAtlas`, `text.LayoutText`, `text.MeasureText`) and `lin-community/font`.
+//! (`text.GlyphAtlas`, `text.LayoutText`, `text.MeasureText`) and `lin-community/font`,
+//! with bounded per-physical-size `GlyphAtlas` caching for crisp HiDPI / Retina 2x rendering.
 
 @file:When(BuildTarget.HAS_THREADS)
 
 import font
 import text
 
+const MAX_SIZED_ATLASES: I64 = 8
+
+struct SizedGlyphAtlas {
+	physEmPx: I64
+	atlas: text.GlyphAtlas
+	lastUsedTick: I64
+}
+
 struct TextSystemState {
 	fonts: List[font.Font]
-	atlas: ?text.GlyphAtlas
+	atlases: List[SizedGlyphAtlas]
 	atlasWidth: I64
 	atlasHeight: I64
-	defaultEmPx: F64
+	rasterScale: F64
+	activeAtlasIdx: I64
+	useTick: I64
+	generation: I64
 }
 
 fun NewTextSystemState(widthPx: I64, heightPx: I64) -> ^TextSystemState {
 	box TextSystemState{
 		fonts: []
-		atlas: .None
+		atlases: []
 		atlasWidth: widthPx
 		atlasHeight: heightPx
-		defaultEmPx: 14.0
+		rasterScale: 1.0
+		activeAtlasIdx: -1
+		useTick: 0
+		generation: 0
 	}
 }
 
-fun RebuildThreadedAtlas(st: ^TextSystemState) -> Bool {
+fun CreateSizedAtlas(st: ^TextSystemState, physEmPx: I64) -> ?text.GlyphAtlas {
 	if st.fonts.Len() == 0 {
-		return false
+		return .None
 	}
 	let opts = text.GlyphAtlasOptions{
 		widthPx: st.atlasWidth
 		heightPx: st.atlasHeight
 		paddingPx: 1
-		emPx: st.defaultEmPx
+		emPx: physEmPx as F64
 		evictOnFull: true
 	}
 	match text.GlyphAtlas.New(st.fonts, opts) {
-		.Ok(a) => {
-			st.atlas = .Some(a)
-			true
-		}
-		.Err(_) => false
+		.Ok(a) => .Some(a)
+		.Err(_) => .None
 	}
+}
+
+fun GetOrCreateSizedAtlas(st: ^TextSystemState, physEmPx: I64) -> ?struct(I64, text.GlyphAtlas) {
+	if st.fonts.Len() == 0 {
+		return .None
+	}
+	var i = 0
+	for i < st.atlases.Len() {
+		if st.atlases[i].physEmPx == physEmPx {
+			st.useTick += 1
+			var slot = st.atlases[i]
+			slot.lastUsedTick = st.useTick
+			st.atlases[i] = slot
+			st.activeAtlasIdx = i
+			return .Some(.(i, slot.atlas))
+		}
+		i += 1
+	}
+	let created = match CreateSizedAtlas(st, physEmPx) {
+		.Some(a) => a
+		.None => return .None
+	}
+	st.useTick += 1
+	let entry = SizedGlyphAtlas{ physEmPx: physEmPx; atlas: created; lastUsedTick: st.useTick }
+	if st.atlases.Len() < MAX_SIZED_ATLASES {
+		let idx = st.atlases.Len()
+		st.atlases.Push(entry)
+		st.activeAtlasIdx = idx
+		return .Some(.(idx, created))
+	}
+	var evictIdx = 0
+	var minTick = st.atlases[0].lastUsedTick
+	i = 1
+	for i < st.atlases.Len() {
+		if st.atlases[i].lastUsedTick < minTick {
+			minTick = st.atlases[i].lastUsedTick
+			evictIdx = i
+		}
+		i += 1
+	}
+	st.atlases[evictIdx] = entry
+	st.activeAtlasIdx = evictIdx
+	st.generation += 1
+	.Some(.(evictIdx, created))
 }
 
 fun TextStateAddFonts(st: ^TextSystemState, fonts: List[font.Font]) -> Bool {
@@ -55,49 +111,97 @@ fun TextStateAddFonts(st: ^TextSystemState, fonts: List[font.Font]) -> Bool {
 	}
 	next.AppendSlice(fonts.AsSlice())
 	st.fonts = next
-	RebuildThreadedAtlas(st)
+	st.atlases = []
+	st.activeAtlasIdx = -1
+	st.generation += 1
+	let defaultEm = QuantizePhysEmPx(14.0, st.rasterScale)
+	match GetOrCreateSizedAtlas(st, defaultEm) {
+		.Some(_) => true
+		.None => false
+	}
+}
+
+fun TextStateSetRasterScale(st: ^TextSystemState, scale: F64) {
+	st.rasterScale = NormalizeRasterScale(scale)
+}
+
+fun TextStateRasterScale(st: ^TextSystemState) -> F64 {
+	st.rasterScale
+}
+
+fun ActiveAtlasOpt(st: ^TextSystemState) -> ?text.GlyphAtlas {
+	if st.atlases.Len() == 0 {
+		return .None
+	}
+	let idx = if st.activeAtlasIdx >= 0 && st.activeAtlasIdx < st.atlases.Len() {
+		st.activeAtlasIdx
+	} else {
+		0
+	}
+	.Some(st.atlases[idx].atlas)
 }
 
 fun TextStateAtlasWidth(st: ^TextSystemState) -> I64 {
-	match st.atlas {
+	match ActiveAtlasOpt(st) {
 		.Some(a) => a.WidthPx()
 		.None => st.atlasWidth
 	}
 }
 
 fun TextStateAtlasHeight(st: ^TextSystemState) -> I64 {
-	match st.atlas {
+	match ActiveAtlasOpt(st) {
 		.Some(a) => a.HeightPx()
 		.None => st.atlasHeight
 	}
 }
 
 fun TextStateAtlasGeneration(st: ^TextSystemState) -> I64 {
-	match st.atlas {
-		.Some(a) => a.Generation()
-		.None => 0
+	var gen = st.generation
+	var i = 0
+	for i < st.atlases.Len() {
+		gen += st.atlases[i].atlas.Generation()
+		i += 1
 	}
+	gen
 }
 
 fun TextStateAtlasGlyphCount(st: ^TextSystemState) -> I64 {
-	match st.atlas {
-		.Some(a) => a.Count()
-		.None => 0
+	var total = 0
+	var i = 0
+	for i < st.atlases.Len() {
+		total += st.atlases[i].atlas.Count()
+		i += 1
 	}
+	total
 }
 
 fun TextStateAtlasPixelAt(st: ^TextSystemState, x: I64, y: I64) -> U8 {
-	match st.atlas {
+	match ActiveAtlasOpt(st) {
 		.Some(a) => a.PixelAt(x, y)
 		.None => 0u8
 	}
 }
 
 fun TextStateAtlasPixelsCopy(st: ^TextSystemState) -> List[U8] {
-	match st.atlas {
+	match ActiveAtlasOpt(st) {
 		.Some(a) => a.PixelsCopy()
 		.None => []
 	}
+}
+
+fun TextStateAtlasView(st: ^TextSystemState, atlasIndex: I64) -> AtlasView {
+	if st.atlases.Len() == 0 {
+		return EmptyAtlasView()
+	}
+	let idx = if atlasIndex >= 0 && atlasIndex < st.atlases.Len() {
+		atlasIndex
+	} else if st.activeAtlasIdx >= 0 && st.activeAtlasIdx < st.atlases.Len() {
+		st.activeAtlasIdx
+	} else {
+		0
+	}
+	let a = st.atlases[idx].atlas
+	AtlasView{ pixels: a.Pixels(); width: a.WidthPx(); height: a.HeightPx() }
 }
 
 fun ToTextAlign(align: TextSystemAlign) -> text.TextAlign {
@@ -108,21 +212,22 @@ fun ToTextAlign(align: TextSystemAlign) -> text.TextAlign {
 	}
 }
 
-fun BuildTextStyle(style: TextRunStyle) -> text.TextStyle {
+fun BuildPhysTextStyle(style: TextRunStyle, rasterScale: F64) -> text.TextStyle {
 	text.TextStyle{
-		fontPx: MaxF64(1.0, style.fontPx)
+		fontPx: MaxF64(1.0, style.fontPx) * rasterScale
 		lineHeightFactor: MaxF64(0.5, style.lineHeightFactor)
 		align: ToTextAlign(style.align)
-		wrapWidthPx: MaxF64(0.0, style.wrapWidthPx)
+		wrapWidthPx: MaxF64(0.0, style.wrapWidthPx) * rasterScale
 		color: style.color.ToU32()
 	}
 }
 
-fun TruncateUtf8ForWidth(fonts: List[font.Font], content: String, style: TextRunStyle) -> String {
+fun TruncateUtf8ForWidth(fonts: List[font.Font], content: String, style: TextRunStyle, rasterScale: F64) -> String {
 	if !style.ellipsis || !(style.wrapWidthPx > 0.0) || content.Len() == 0 {
 		return content
 	}
-	let ts = BuildTextStyle(style)
+	let physWrap = style.wrapWidthPx * rasterScale
+	let ts = BuildPhysTextStyle(style, rasterScale)
 	match text.MeasureText(fonts, content, ts) {
 		.Ok(m) => {
 			let maxL = if style.maxLines > 0 {
@@ -130,7 +235,7 @@ fun TruncateUtf8ForWidth(fonts: List[font.Font], content: String, style: TextRun
 			} else {
 				1
 			}
-			if m.lineCount <= maxL && m.widthPx <= style.wrapWidthPx {
+			if m.lineCount <= maxL && m.widthPx <= physWrap {
 				return content
 			}
 		}
@@ -145,7 +250,7 @@ fun TruncateUtf8ForWidth(fonts: List[font.Font], content: String, style: TextRun
 		}
 		let candidate = content.Slice(0, end) + "..."
 		let single = text.TextStyle{
-			fontPx: MaxF64(1.0, style.fontPx)
+			fontPx: MaxF64(1.0, style.fontPx) * rasterScale
 			lineHeightFactor: MaxF64(0.5, style.lineHeightFactor)
 			align: ToTextAlign(style.align)
 			wrapWidthPx: 0.0
@@ -153,7 +258,7 @@ fun TruncateUtf8ForWidth(fonts: List[font.Font], content: String, style: TextRun
 		}
 		match text.MeasureText(fonts, candidate, single) {
 			.Ok(cm) => {
-				if cm.widthPx <= style.wrapWidthPx {
+				if cm.widthPx <= physWrap {
 					return candidate
 				}
 			}
@@ -165,17 +270,19 @@ fun TruncateUtf8ForWidth(fonts: List[font.Font], content: String, style: TextRun
 
 fun TextStateMeasurePx(st: ^TextSystemState, content: String, style: TextRunStyle) -> Vec2 {
 	if st.fonts.Len() > 0 {
-		let effText = TruncateUtf8ForWidth(st.fonts, content, style)
-		let ts = BuildTextStyle(style)
+		let rs = st.rasterScale
+		let invScale = 1.0 / rs
+		let effText = TruncateUtf8ForWidth(st.fonts, content, style, rs)
+		let ts = BuildPhysTextStyle(style, rs)
 		match text.LayoutText(st.fonts, effText, ts) {
 			.Ok(layout) => {
 				let m = layout.metrics
 				let h = if style.maxLines > 0 && m.lineCount > style.maxLines {
 					style.maxLines as F64 * MaxF64(1.0, style.fontPx) * MaxF64(0.5, style.lineHeightFactor)
 				} else {
-					m.heightPx
+					m.heightPx * invScale
 				}
-				return Vec2.New(m.widthPx, h)
+				return Vec2.New(m.widthPx * invScale, h)
 			}
 			.Err(_) => {}
 		}
@@ -191,35 +298,41 @@ fun TextStatePaintToScene(
 	style: TextRunStyle,
 ) -> Vec2 {
 	if st.fonts.Len() > 0 {
-		match st.atlas {
-			.Some(atlas) => {
-				let effText = TruncateUtf8ForWidth(st.fonts, content, style)
-				let ts = BuildTextStyle(style)
+		let rs = st.rasterScale
+		let invScale = 1.0 / rs
+		let physEmPx = QuantizePhysEmPx(style.fontPx, rs)
+		match GetOrCreateSizedAtlas(st, physEmPx) {
+			.Some(slot) => {
+				let atlasIdx = slot.0
+				let atlas = slot.1
+				let effText = TruncateUtf8ForWidth(st.fonts, content, style, rs)
+				let ts = BuildPhysTextStyle(style, rs)
 				match text.LayoutText(st.fonts, effText, ts) {
 					.Ok(layout) => {
 						let quads = layout.RenderQuads(atlas)
 						let aw = atlas.WidthPx() as F64
 						let ah = atlas.HeightPx() as F64
 						let maxL = style.maxLines
-						let lineStep = MaxF64(1.0, style.fontPx * MaxF64(0.5, style.lineHeightFactor))
-						let maxY = if maxL > 0 {
-							maxL as F64 * lineStep + 1.0
+						let lineStepLog = MaxF64(1.0, style.fontPx * MaxF64(0.5, style.lineHeightFactor))
+						let lineStepPhys = lineStepLog * rs
+						let maxYPhys = if maxL > 0 {
+							maxL as F64 * lineStepPhys + 1.0
 						} else {
 							1_000_000_000.0
 						}
 						var qi = 0
 						for qi < quads.Len() {
 							let tq = quads[qi]
-							if tq.quad.y < maxY {
+							if tq.quad.y < maxYPhys {
 								let ax = tq.uv.u0 * aw
 								let ay = tq.uv.v0 * ah
 								let aW = (tq.uv.u1 - tq.uv.u0) * aw
 								let aH = (tq.uv.v1 - tq.uv.v0) * ah
 								let dst = Rect.New(
-									origin.x + tq.quad.x,
-									origin.y + tq.quad.y,
-									tq.quad.width,
-									tq.quad.height,
+									origin.x + tq.quad.x * invScale,
+									origin.y + tq.quad.y * invScale,
+									tq.quad.width * invScale,
+									tq.quad.height * invScale,
 								)
 								scene.InsertMonochromeSprite(SceneMonochromeSprite{
 									bounds: dst
@@ -228,17 +341,18 @@ fun TextStatePaintToScene(
 									uv: Rect.New(tq.uv.u0, tq.uv.v0, tq.uv.u1 - tq.uv.u0, tq.uv.v1 - tq.uv.v0)
 									glyphId: tq.glyphId
 									fontIndex: tq.fontIndex
+									atlasIndex: atlasIdx
 								})
 							}
 							qi += 1
 						}
 						let m = layout.metrics
 						let h = if maxL > 0 && m.lineCount > maxL {
-							maxL as F64 * lineStep
+							maxL as F64 * lineStepLog
 						} else {
-							m.heightPx
+							m.heightPx * invScale
 						}
-						return Vec2.New(m.widthPx, h)
+						return Vec2.New(m.widthPx * invScale, h)
 					}
 					.Err(_) => {}
 				}
