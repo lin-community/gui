@@ -5,26 +5,26 @@ version = 1
 name = "draw2d"
 git = "https://github.com/lin-community/draw2d.git"
 requested = "version:>=0.2.2"
-rev = "a19985eb8de6d80f9ce544cbe3113fc81acb63f5"
+rev = "98b54bd80ab8afcf0b9e91162ee0c9635e19e6f6"
 pkg = "lin-community/draw2d"
-version = "0.3.0"
+version = "0.3.1"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
 name = "font"
 git = "https://github.com/lin-community/font.git"
 requested = "version:>=0.1.8"
-rev = "4dabc218cd8ff05d9227f1ef3e2fb508a202a971"
+rev = "a8ab715c9cb86780ee33fc5e6a2ca50ecfc0b714"
 pkg = "lin-community/font"
-version = "0.1.9"
+version = "0.1.10"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
 name = "text"
 git = "https://github.com/lin-community/text.git"
 requested = "version:>=0.1.4"
-rev = "c9bf89be1de11685201bd01aad8442c96d6fe64f"
+rev = "f45d381d9b9906da5d2417862eb48741d2987fa5"
 pkg = "lin-community/text"
-version = "0.1.4"
+version = "0.1.5"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["font"]
