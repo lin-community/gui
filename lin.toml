@@ -1,6 +1,6 @@
 [package]
 name = "gui"
-version = "0.3.3"
+version = "0.3.4"
 lin = ">=0.22.0"
 entry = "src"
 description = "Pure-Lin GPUI-paradigm direct UI core engine and immediate-mode cross-platform GUI library with macOS Native Crisp theme, 6-primitive Scene + SDF/GPU dual backend, TrueType/CJK text atlas, and virtualized UniformList."

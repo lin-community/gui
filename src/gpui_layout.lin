@@ -105,6 +105,49 @@ fun MeasureDivIntrinsic(div: Div, availW: F64, availH: F64, textSys: TextSystem)
 	Vec2.New(ClampMinMax(rawW, div.minW, div.maxW), ClampMinMax(rawH, div.minH, div.maxH))
 }
 
+/// Zero-allocation equivalent of `HashWidgetId(seed, tag + index.ToString())`.
+@NoGC
+fun HashWidgetIdIndex(seed: U64, tag: String, index: I64) -> U64 {
+	var h = if seed == 0u64 { FNV_OFFSET_BASIS } else { seed }
+	h = (h ^ 0xffu64) * FNV_PRIME
+	let tb = tag.Bytes()
+	let tn = tb.Len()
+	var i = 0
+	for i < tn {
+		h = (h ^ (tb[i] as U64)) * FNV_PRIME
+		i += 1
+	}
+	var buf = Array[U8, 24].Zero()
+	var pos = 24
+	let v = index
+	let neg = v < 0
+	if v == 0 {
+		pos -= 1
+		buf[pos] = b'0'
+	} else {
+		var u: U64 = if neg {
+			-(v + 1) as U64 + 1u64
+		} else {
+			v as U64
+		}
+		for u > 0u64 {
+			pos -= 1
+			buf[pos] = (b'0' as U64 + u % 10u64) as U8
+			u = u / 10u64
+		}
+		if neg {
+			pos -= 1
+			buf[pos] = b'-'
+		}
+	}
+	var k = pos
+	for k < 24 {
+		h = (h ^ (buf[k] as U64)) * FNV_PRIME
+		k += 1
+	}
+	if h == 0u64 { 1u64 } else { h }
+}
+
 fun BuildLayoutNode(
 	var nodes: List[LayoutNode],
 	div: Div,
@@ -115,9 +158,9 @@ fun BuildLayoutNode(
 	textSys: TextSystem,
 ) -> I64 {
 	let elemId = if div.idName.Len() > 0 {
-		HashWidgetId(seed, "div:" + div.idName)
+		HashWidgetIdTagged(seed, "div:", div.idName)
 	} else {
-		HashWidgetId(seed, "div#" + childIdx.ToString())
+		HashWidgetIdIndex(seed, "div#", childIdx)
 	}
 	let myClip = if div.clip {
 		parentClip.Intersect(bounds)
@@ -147,6 +190,115 @@ fun BuildLayoutNode(
 	let mainAvail = if isRow { inner.width } else { inner.height }
 	let crossAvail = if isRow { inner.height } else { inner.width }
 	let totalGap = if n > 1 { div.gap * (n - 1) as F64 } else { 0.0 }
+
+	if n <= 16 {
+		var intrMain = Array[F64, 16].Zero()
+		var intrCross = Array[F64, 16].Zero()
+		var finalMain = Array[F64, 16].Zero()
+		var fixedMain = 0.0
+		var totalGrow = 0.0
+		var i = 0
+		for i < n {
+			let ch = div.children[i]
+			let sz = MeasureDivIntrinsic(ch, inner.width, inner.height, textSys)
+			let m = if isRow {
+				if ch.flexGrow > 0.0 && ch.width < 0.0 && !ch.wFull {
+					0.0
+				} else {
+					sz.x
+				}
+			} else {
+				if ch.flexGrow > 0.0 && ch.height < 0.0 && !ch.hFull {
+					0.0
+				} else {
+					sz.y
+				}
+			}
+			let cr = if isRow { sz.y } else { sz.x }
+			intrMain[i] = m
+			intrCross[i] = cr
+			fixedMain += m
+			totalGrow += ch.flexGrow
+			i += 1
+		}
+		let freeMain = MaxF64(0.0, mainAvail - totalGap - fixedMain)
+		var usedMain = totalGap
+		i = 0
+		for i < n {
+			let ch = div.children[i]
+			let growShare = if totalGrow > 0.0 && ch.flexGrow > 0.0 {
+				freeMain * (ch.flexGrow / totalGrow)
+			} else {
+				0.0
+			}
+			var m = intrMain[i] + growShare
+			m = if isRow {
+				ClampMinMax(m, ch.minW, ch.maxW)
+			} else {
+				ClampMinMax(m, ch.minH, ch.maxH)
+			}
+			finalMain[i] = m
+			usedMain += m
+			i += 1
+		}
+		let leftover = MaxF64(0.0, mainAvail - usedMain)
+		var mainCursor = 0.0
+		var stepGap = div.gap
+		match div.justify {
+			.Start => mainCursor = 0.0
+			.Center => mainCursor = leftover * 0.5
+			.End => mainCursor = leftover
+			.SpaceBetween => {
+				if n > 1 {
+					stepGap = div.gap + leftover / (n - 1) as F64
+				}
+			}
+		}
+		let childIds: List[I64] = List[I64].WithCapacity(n)
+		i = 0
+		for i < n {
+			let ch = div.children[i]
+			let m = finalMain[i]
+			let hasExplicitCross = if isRow {
+				ch.height >= 0.0 || ch.hFull
+			} else {
+				ch.width >= 0.0 || ch.wFull
+			}
+			let crossSize = match div.itemsAlign {
+				.Stretch => {
+					if hasExplicitCross {
+						intrCross[i]
+					} else if isRow {
+						ClampMinMax(crossAvail, ch.minH, ch.maxH)
+					} else {
+						ClampMinMax(crossAvail, ch.minW, ch.maxW)
+					}
+				}
+				.Start => intrCross[i]
+				.Center => intrCross[i]
+				.End => intrCross[i]
+			}
+			let crossOffset = match div.itemsAlign {
+				.Start => 0.0
+				.Stretch => 0.0
+				.Center => MaxF64(0.0, (crossAvail - crossSize) * 0.5)
+				.End => MaxF64(0.0, crossAvail - crossSize)
+			}
+			let childRect = if isRow {
+				Rect.New(inner.x + mainCursor, inner.y + crossOffset, m, crossSize)
+			} else {
+				Rect.New(inner.x + crossOffset, inner.y + mainCursor, crossSize, m)
+			}
+			let cIdx = BuildLayoutNode(var nodes, ch, childRect, myClip, elemId, i, textSys)
+			childIds.Push(cIdx)
+			mainCursor += m + stepGap
+			i += 1
+		}
+		var cur = nodes[idx]
+		cur.childIndices = childIds
+		nodes[idx] = cur
+		return idx
+	}
 
 	let intrMain: List[F64] = List[F64].WithCapacity(n)
 	let intrCross: List[F64] = List[F64].WithCapacity(n)

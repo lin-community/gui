@@ -58,11 +58,11 @@ English | [简体中文](README.zh-CN.md)
 
 ## Installation
 
-Requires Lin `>= 0.22.0-rc.1`.
+Requires Lin `>= 0.22.0`.
 
 ```toml
 [dependencies]
-"lin-community/gui" = "0.3.0"
+"lin-community/gui" = "0.3.4"
 ```
 
 ```bash
@@ -132,20 +132,19 @@ pub fun Main() -> I64 {
 lin bench . --samples 5 --time 200ms
 ```
 
-Measured on Apple Silicon (`aarch64-macos`) with [Lin](https://github.com/linlang-dev/lin) `0.22.0-rc.1` (`lin bench . --opt speed --samples 5 --time 200ms`):
+Measured on Apple Silicon (`aarch64-macos`) with [Lin](https://github.com/linlang-dev/lin) `0.22.0` (`lin bench --opt speed --samples 3 --time 100ms .`):
 
-| Benchmark | `0.2.2` Median | `0.2.3` Median | Speedup | `0.2.3` Throughput / Note | B/op | allocs/op |
+| Benchmark | `0.2.2` Median | `0.3.4` Median | Speedup | `0.3.4` Throughput / Note | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | :--- | ---: | ---: |
-| `BenchGuiSurfaceNew800x600` | 226.7 us | 131.5 us | 1.72× | 13.60 GB/s | 1.8 MB | 3 |
-| `BenchGuiClear800x600` | 28.1 us | 27.8 us | 1.01× | 64.31 GB/s | 0 B | 0 |
-| `BenchGuiRenderFull800x600` | 930.9 us | 895.2 us | 1.04× | 2.00 GB/s | 0 B | 0 |
-| `BenchGuiRenderDirtyPatch800x600` | 20.9 us | 15.5 us | 1.35× | 1.16 GB/s (**57.8×** faster than full) | 0 B | 0 |
-| `BenchGuiLayoutReplayCached` | 3.9 us | 2.6 us | 1.50× | — | 0 B | 0 |
-| `BenchGuiLayoutReplayUncached` | 7.6 us | 7.3 us | 1.04× | — | 462 B | 10 |
-| `BenchGuiFrameBuild` | 8.6 us | 6.2 us | 1.39× | `43 → 6` allocs (**7.2×** fewer) | 2.8 KB | 6 |
-| `BenchGuiFrameBuildInto` | — | 5.7 us | 1.51× | `EndFrameInto` reusable `DrawList` | 75 B | 3 |
-| `BenchGuiFrameBuildUncached` | 10.3 us | 8.0 us | 1.29× | `45 → 8` allocs (**5.6×** fewer) | 2.9 KB | 8 |
-| `BenchGuiSoftwareRaster` | 139.1 us | 132.9 us | 1.05× | 2.15 GB/s | 0 B | 0 |
+| `BenchGpuiUniformList100k` | — | 3.4 us | — | `O(visible)` 100k rows | 453 B | 1 |
+| `BenchGpuiDivLayoutAndPaint` | — | 30.2 us | — | zero-alloc `HashWidgetIdIndex` + stack flex | 18.3 KB | 125 |
+| `BenchGpuiSceneGpuEncode` | — | 5.1 us | — | instanced GPU batch pack | 10.8 KB | 8 |
+| `BenchGuiClear800x600` | 28.1 us | 18.1 us | 1.55× | 98.85 GB/s | 0 B | 0 |
+| `BenchGuiRenderFull800x600` | 930.9 us | 852.0 us | 1.09× | 2.10 GB/s | 0 B | 0 |
+| `BenchGuiRenderDirtyPatch800x600` | 20.9 us | 16.1 us | 1.30× | 1.11 GB/s (**52.9×** faster than full) | 0 B | 0 |
+| `BenchGuiLayoutReplayCached` | 3.9 us | 2.9 us | 1.34× | — | 0 B | 0 |
+| `BenchGuiFrameBuildInto` | — | 6.0 us | — | `EndFrameInto` reusable `DrawList` | 98 B | 4 |
+| `BenchGuiSoftwareRaster` | 139.1 us | 126.9 us | 1.10× | 2.25 GB/s | 0 B | 0 |
 
 `0.2.3` adds zero-key-allocation `scale1`/`scale2` fast paths in `TextMeasureCache`, zero-alloc tagged widget ID hashing (`HashWidgetIdTagged`), stack-formatted `FormatDecimal1` and `.rodata` `ProgressBar` percent labels, single-alloc `DrawList.Clone`/`Commands` plus `UiContext.EndFrameInto(var dst: DrawList)`, specialized zero-struct `LayoutStack` replay paths, fast AABB dirty-rect culling, and unclipped 1× glyph fast blitting (zero new `unsafe`; all 14 existing `draw2d.SurfaceRgba.FromRaw` / `SetLen` sites remain `// SAFETY:`-annotated).
 
